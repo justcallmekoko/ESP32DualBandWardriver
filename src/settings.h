@@ -11,8 +11,6 @@
 #include <FS.h>
 #include <ArduinoJson.h>
 
-#define FORMAT_SPIFFS_IF_FAILED true
-
 #define CLICK_NAME "Click"
 #define ALARM_NAME "Alarm"
 #define VIBE_NAME  "Vibration"
@@ -43,9 +41,16 @@ class Settings {
 
   private:
     String json_settings_string;
+    bool loadFile(fs::FS& fs, const char* path);
+    bool loadWithBackup(fs::FS& fs, const char* path);
+    bool saveRoleTo(fs::FS& fs, const char* path, int mode);
 
   public:
     bool begin();
+    bool saveRole(int mode);
+#ifdef C5_BENCH_MODE
+    static void debugStartupTest(fs::FS& fs);
+#endif
 
     template <typename T>
     T loadSetting(String name);

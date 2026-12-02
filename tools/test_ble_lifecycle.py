@@ -5,15 +5,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CPP = (ROOT / "src" / "WiFiOps.cpp").read_text(encoding="utf-8")
-HEADER = (ROOT / "src" / "WiFiOps.h").read_text(encoding="utf-8")
 STABLE = (ROOT / ".github" / "workflows" / "wardriver_build_parallel.yml").read_text(encoding="utf-8")
 INSTALLER = (ROOT / ".github" / "workflows" / "build_installer_manifest.yml").read_text(encoding="utf-8")
 
 
 def main() -> None:
-    assert 'nimble_ver: "2.3.8"' in STABLE
-    assert 'ref: 2.3.8' in INSTALLER
-    assert 'NimBLEDevice.h> // 2.3.8' in HEADER
+    assert STABLE.count('idf_ver: "3.3.13"') == 2
+    assert STABLE.count('nimble_ver: "2.5.2"') == 2
+    assert 'esp32:esp32@3.3.13' in INSTALLER and 'ref: 2.5.2' in INSTALLER
+    assert 'compiler.c.elf.extra_flags=-Wl,-zmuldefs' in STABLE
+    assert INSTALLER.count('compiler.c.elf.extra_flags=-Wl,-zmuldefs') == 2
 
     assert 'static scanCallbacks ble_scan_callbacks;' in CPP
     assert 'setScanCallbacks(&ble_scan_callbacks, false);' in CPP

@@ -14,7 +14,12 @@ bool SDInterface::initSD() {
     //this->spiExt = new SPIClass();
     //this->spiExt->begin(SPI_SCK, SPI_MISO, SPI_MOSI, SD_CS);
     //SPI.begin(SPI_SCK, SPI_MISO, SPI_MOSI, SD_CS); // Don't need this if init display first and using same SPI pins
-    if (!SD.begin(SD_CS, *_spi)) {
+    // FatFs allocates its per-file sector buffers at mount. Keep the original
+    // five descriptors available to logs, journal recovery and the UI.
+    const bool reuse = ESP.getMaxAllocPsram() >= 128 * 1024 &&
+      SD.begin(SD_CS, *_spi, 4000000, "/sd", 5 + Delivery::ReceiptCache::Slots);
+    buffer.setReceiptFileReuse(reuse);
+    if (!reuse && !SD.begin(SD_CS, *_spi)) {
       Logger::log(WARN_MSG, "Failed to mount SD Card");
       this->supported = false;
       return false;

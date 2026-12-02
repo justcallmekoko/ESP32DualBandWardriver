@@ -1,0 +1,43 @@
+C5 EARLY RECORD ACK VALIDATION - 2026-11-23 UTC
+
+Records arriving before a sender's first heartbeat previously skipped the ACK
+queue because there was no ESP-NOW peer. A saved live capture showed one such
+record and 33 texts versus 32 ACK sends. The source regression failed on that
+gate. Plaintext parsed records now queue ACKs even without a registered peer.
+
+ACK draining creates a temporary peer only if needed, sends, and removes only
+that owned peer. Existing peers and their encryption modes are preserved. No
+scanning-node table entry or assignment is created by the ACK path. Driver
+memory backpressure retains the pending ACK. This uses the existing temporary
+admin-response peer lifecycle; cleanup failure is reported rather than hidden.
+
+Three controlled hardware probes each passed queueing, temporary cleanup and
+original-peer restoration. The selected node logged ACK-type receipts correlated
+with all three sends. Node logs omit counters, so this is not per-counter receipt
+verification. The probe replays an already-seen BSSID through Core RX and does
+not append a synthetic record to SD. All ten assignments remained correct.
+Diagnostic and normal SDK 3.3.2 C5 builds and existing integration guards passed.
+Core app0-only flashing preserved low flash and SPIFFS; nodes were not flashed.
+Diagnostic SHA256:
+2125fba78af2a30162cd1cec04ccfe1f62f4a6a2e658ec58b55611beef62df20
+
+A ten-minute baseline had no unexpected reboots, crashes, serial errors, queue
+overflows or SD failures. Each node had 51-52 matching periodic assignment
+samples after settling. This particular restart had no early records; coverage
+for the startup gap comes from the prior capture and controlled missing-peer
+probe. Final counters were 129 texts/129 ACK send queues and 3715 SD bytes with
+complete snapshot readback. Memory samples are not proof of leak-free operation.
+
+The repaired firmware then passed a separate ten-minute Core-restart capture:
+127 texts/127 ACK send queues, 4056/4056 SD bytes and complete readback; no
+unexpected reboots, crashes, serial errors, buffer/queue overflow or SD errors.
+Each of ten nodes again had 51-52 correct settled assignment samples. Neither
+ten-minute run happened to contain a natural early record; the controlled probes
+explicitly exercise missing-peer routing. Settled Core heap medians declined
+656 bytes versus baseline's 728 bytes. Seventeen TX completion failures remain.
+
+Receipt ACKs still precede durable storage; standard C5 nodes lack retransmission.
+Encrypted peers, physical Pager behavior and full peer-capacity failure were not
+hardware qualified. No power-cut durability or long-duration field qualification
+is implied. Full evidence: parent EARLY-ACK-MILESTONE.txt, captures/early-ack-probe,
+extended-records-baseline and extended-early-ack.

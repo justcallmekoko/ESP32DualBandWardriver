@@ -1,0 +1,54 @@
+C5 SDK PIN: ARDUINO ESP32 3.3.2 / ESP-IDF 5.5.1
+
+Bench evidence, 2026-11-23 UTC, application baseline e2bb32d:
+The previous 3.3.0/IDF 5.5 build repeatedly failed to apply later assignments
+while Wi-Fi and BLE scanning were enabled. Disabling BLE restored reception.
+Changing only the SDK (NimBLE remained 2.3.8) restored assignment reception
+in two matched COM18 topology tests with Wi-Fi and BLE records observed.
+
+Fleet deployment used the diagnostic application only at 0x10000, with original
+application backups, live board-identity and partition checks, image verification,
+and unchanged SPIFFS before/after each write. All ten C5 nodes use the tested
+SDK image. The Core retains its prior diagnostic image and queued receive fix.
+Startup: ten nodes applied v11, covering all 40 channel indices exactly once.
+Removal/rejoin: nine nodes applied v12 with complete coverage, then all ten
+applied v13 with complete coverage. Both captures had no observed crashes or
+serial errors. Full evidence is in the parent workspace's captures/fleet332-*.
+Core-only restart: all ten recovered to v11 with complete coverage during a
+five-minute capture, without observed crashes or serial errors. Record ACKs
+were absent after restart; this is a separate unresolved peer-registration issue.
+
+Diagnostic and normal C5 builds passed locally with pinned libraries. These
+results support the C5 SDK pin; they do not qualify every installer target or
+replace CI. The parallel workflow's existing duplicate-symbol compatibility
+flag remains enabled for the new SDK version.
+
+Still open: long-duration reliability, BLE controller teardown corruption,
+durable record ACK/retransmission semantics, and missing record ACKs after
+Core-only restart (heartbeat does not restore persistent peer registration).
+The SDK pin is not a claim that those issues are solved. Diagnostic admin and
+geofence bypasses remain bench-only; no release is authorized by these tests.
+
+Follow-up on 2026-11-23: plaintext heartbeat peer restoration and stale-peer
+retirement are now implemented. Live Core-only restart recovered ACK delivery
+to all ten nodes; removal/rejoin changed driver peer count 10 -> 9 -> 10 with
+complete channel coverage on fresh assignments. Records arriving before their
+first heartbeat still lack ACKs; persistence/retransmission semantics are open.
+An identical BLE lifecycle probe on the old SDK detected heap corruption before
+teardown (two checks). On 3.3.2, five cycles plus one after restoration passed
+pre-stop/post-stop/post-restart heap checks. The original corruption write is
+unidentified; teardown was a detection point, not a proven corruption source.
+The subsequent assignment repair compares version, node index/count and channel
+range, and rejects malformed bounds. A compile-time regression failed with the
+old comparison and passes with the repair. Three local receive-handler replays
+on COM18 applied same-version changes, rejected a zero count and restored state.
+All ten nodes were then flashed with the repair, preserving protected regions.
+Two live Core-only restarts each showed five same-version assignment changes.
+All ten nodes matched the Core's exact table and covered all 40 channel indices
+once after each restart; neither capture showed crashes or serial errors.
+Each restart still had one early record without an ACK. These findings do not
+grant release approval or establish durable delivery or long-duration stability.
+A subsequent 180-second removal/rejoin test applied v12 to nine nodes and v13
+to ten, with complete channel coverage at both counts and exact final Core/node
+agreement. No crashes or serial errors were detected. Evidence is in the parent
+workspace's ASSIGNMENT-MILESTONE.txt and captures/assignment-* directories.

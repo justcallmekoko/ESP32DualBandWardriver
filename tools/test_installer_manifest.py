@@ -282,7 +282,7 @@ class ManifestTests(unittest.TestCase):
                 "build.flash_mode=dio\n"
                 "build.flash_freq=80m\n"
                 "build.flash_size=8MB\n"
-                f"tools.esptool_py.upload.pattern_args=0xe000 {ota_seed} "
+                f'tools.esptool_py.upload.pattern_args=0xe000 "{ota_seed.as_posix()}" '
                 "0x10000 src.ino.bin\n"
             )
             _, segments = parse_flash_args(build)

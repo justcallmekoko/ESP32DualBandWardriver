@@ -1,0 +1,37 @@
+Application delivery v2 pilot — 2026-11-23
+
+Session64 + sequence32 observation IDs; explicit Received/Persisted/
+DuplicatePersisted/rejection/suppression ACKs. Legacy types1..6 retain their
+meaning. Core advertises DELIVERY=2; Node records stay queued until terminal
+outcome or explicitly logged unconfirmed expiry. Node queue16, eight accepted
+send attempts,60s maximum age; randomized exponential retry. ACK callback
+marshals events to main task. Core128-entry identity cache retains terminal
+results65s and never evicts pending SD tickets. Persistence means checked
+filesystem sync/close of the entire record end ticket, not mere receipt.
+
+Native tests: protocol wire bytes/malformed packets/statuses; bounded retries,
+full queue/lost terminal ACK/stale session/expiry/timer wrap; Core ledger
+identity/partial-byte watermark/retention; observation field validation.
+
+Hardware artifact SHA256:
+f6c3a5bf18121deb27a2fea5bd0e9c60830987a552569d805023e98e5d2c3f0f
+CoreCOM4(logicalCOM17) and COM20 app-only verified; SPIFFS unchanged. Other
+nine Nodes remain the legacy TX-drain firmware during this pilot.
+Parent workspace evidence:
+captures/delivery-v2-core-baseline — allten legacy Nodes compatible, SD and
+reception progressed, no queue/storage errors.
+captures/delivery-v2-node-pilot —330s including producer pause and drain:
+45admissions,16persisted ACKs,29explicit duplicate suppressions; zero full,
+rejected,expired,pending,ACKoverflow.68accepted sends, queue high-water15/16.
+Core16admitted/16persisted/29suppressed matchesNode. Allten assignments match,
+SD readback complete, no crash/serial/queue/storage errors. No claim that23
+extra sends represent23lost records. Node ID logs/counters reconcile exactly.
+
+Limits and remaining work:
+Singlev2Node ambient pilot, not deterministic full-fleet qualification.
+Per-record independent SD extraction and numbered/lostACK/saturation tests
+remain. Core identity cache does not survive reboot. Core ACK pacing still
+shares the driver with legacy controls. Observation histories still need
+WiFi/BLE separation, expiry, and generation-safe reopening after unconfirmed
+outcomes. BLE election, assignment ACKs, role-cycle matrix, and normal-firmware
+endurance/release package remain. Do not call this field-ready.

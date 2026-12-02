@@ -1,0 +1,55 @@
+C5 INITIAL LOG RECOVERY - 2026-11-23 UTC
+
+Root cause: begin() attempted startLog once and ignored failure. Buffer correctly
+rejected appends when no destination existed, but the loop never retried opening.
+The baseline failed a single initial create on a mounted SD card and remained
+without a log for the rest of a 115-second capture. Final post-reboot telemetry:
+44 append attempts rejected as writing-disabled, zero SD bytes, one open failure.
+
+Repair: remember an unsuccessful initial start, retry at most every five seconds
+from the main loop with saving enabled and SD supported, defer while docked, and
+clear pending state only after a log and its header are accepted. Successful
+startup/manual opens stop retries. Rollover continues using its existing checked
+caller and counter-reset rules; no background rollover was introduced.
+
+Diagnostic command: bench log fail-boot (Core role only). Flushes the buffer and
+reboots, then injects exactly one create failure using a validated RTC token.
+The token is consumed before failure; it does not modify SPIFFS. Command and fault
+injection are compiled out of normal firmware. This is a deliberate reboot,
+not a durability/power-loss test; run only in the authorized bench session.
+
+Same hardware probe after repair: exactly one failure, recovery after 6.143s,
+exactly one subsequent successful log start, 2202/2202 SD bytes, a complete
+2202-byte readback containing 20 lines including headers. Final telemetry:
+44 texts/44 ACK queues, 18 append attempts, zero writing-disabled/buffer-full,
+receive/ACK queue overflow, short writes, or ACK send errors. The single injected
+open failure is expected. All ten nodes match Core v11 with all 40 indices once;
+no node boots, detected crashes or serial errors. Ten aggregate TX completion
+failures remain; this is not lossless-radio qualification.
+
+SDK 3.3.2 bench and normal builds pass; sketch sizes 1831298 and 1841678 bytes,
+static RAM 62000 and 61440 bytes respectively. Core diagnostic app0 deployed with
+protected-region equality before/after; normal image built, not yet deployed.
+Bench SHA256: bc08b8bff772fb9da91eee442507c9f7985753b73dd4e8c1a406a703050b32c1
+Normal SHA256: 1cededa6c426d46ad02e12c49d0381b4874ba61fb47972b71070ebbcf86c3a10
+
+Workspace evidence: captures/log-retry-baseline and log-retry-recovery,
+check_log_retry.py, inventory/log-retry-flash/verification.json. The source guard
+test_initial_log_retry.py failed before repair and passes afterward; hardware
+behavior is established by the capture, not by that source-pattern check.
+
+Limits: this repairs transient file creation on an already mounted SD card.
+It does not remount a failed/missing card, recover records rejected before the
+open succeeds, guarantee durable ACKs, or qualify SOLO callback concurrency.
+Long collection testing and final normal-firmware qualification remain open.
+
+Follow-up 120-second clean Core restart (captures/log-retry-regression): no
+startup-fault injection recurred. All eight storage cases, three admission cases,
+rollover preservation/create-failure recovery and capacity checks passed. All ten
+nodes again match Core v11 with complete channel coverage. One intentional Core
+boot, zero node boots, crashes or serial errors; no receive/ACK queue errors.
+The active log's 671-byte snapshot read back completely. Fault probes deliberately
+produced 3 buffer-full, 1 writing-disabled, 4 SD-open and 6 short-write counts;
+these are expected synthetic faults, not clean-collection failures. Six texts/
+six ACK queues and 16 aggregate TX completion failures were observed. The probes
+use separate bench files; their byte counters include retries and synthetic data.

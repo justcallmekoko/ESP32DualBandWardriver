@@ -1,0 +1,24 @@
+Checked SD persistence boundary — 2026-11-23
+
+Buffer now uses checked fwrite/fflush/fsync/fclose through the mounted VFS.
+Only the confirmed prefix advances persistedThrough(); appendTracked returns
+an end-byte ticket for future record ACK integration. Failed sync retains the
+pending bytes and file offset; retry overwrites an uncertain prefix instead
+of appending a second copy. A truncated confirmed prefix is rejected.
+This is the filesystem sync boundary, not a physical power-cut guarantee.
+
+Core bench build SHA256:
+8a8e65e09aec91a21e748363c2e491afea04c1cfe43d005e6f29db5cdcd521c0
+App-only flash at0x10000 verified; SPIFFS original hash unchanged.
+Evidence (parent investigation workspace):
+captures/checked-storage-probe/, inventory/core-checked-storage/
+
+Passed on device: eight short-write/open-failure cases across both buffer
+orders; injected sync failure retains/unconfirms pending bytes; retry produces
+exact file bytes and confirms ticket; truncated file does not gain a silent
+gap; rollover failure preserves old destination; capacity and admission probes.
+Fleet converged all ten assignments, SD readback completed, no CPU crashes.
+Blocking probes caused148 RX queue overflows. This is NOT a loss-free capture.
+After60s settling,318 packets processed,12 text records received,93 SDbytes
+confirmed, with no new queue/storage/parse/admin/ACKsend errors.
+The versioned transport and persistence ACKs are not yet integrated.

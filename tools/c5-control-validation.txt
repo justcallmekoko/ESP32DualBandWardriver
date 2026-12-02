@@ -1,0 +1,67 @@
+Control-plane implementation and hardware checkpoint, 2026-11-23
+
+Assignment/Applied frames bind Core boot session, Node boot session, generation,
+full channel tuple, BLE permission and expiring lease. Discovery echoes the
+Node challenge. Core distinguishes queued from applied, retries with backoff,
+and uses a fresh generation for each renewal. Expired Node leases require
+rediscovery; expired/delayed assignments cannot reopen collection by themselves.
+Both roles defer control RX into main. BLE ownership remains with the current
+eligible Node, with timeout-based replacement. Legacy Nodes retain compatibility.
+
+Native test_cluster_control.cpp covers encoding/validation, session binding,
+stale/conflicting generations, timer wrap, expiry/rebinding, retry backoff,
+duplicate ACKs not postponing renewal, and stable election. Existing Core RX,
+Core TX and Node TX-order checks pass. Bench and normal C5 builds pass.
+
+Hardware evidence lives in the parent C5-Reliability-20261122 workspace:
+- control-pilot-baseline: 240s, 38 applied/ACKed generations on one upgraded Node,
+  max renewal gap8.385s; all ten channel assignments converged.
+- control-core-outage: 45s held reset; lease expired14.999s after last assignment,
+  no admission while expired; automatically resumed2.437s after radio ready.
+  Core startup63.145s delayed recovery; one pending record expired. Not loss-free.
+- control-ble-failover: two upgraded Nodes; replacement20.479s after last
+  heartbeat, returning Node BLE-disabled, replacement retained ownership.
+- control-fast-start: removing duplicate UI initialization and deferring SD-menu
+  enumeration reduced one measured reset-to-radio interval to9.097s. SD contents
+  retained. Ten Nodes converged, both upgraded Nodes ACKed. Menu interaction
+  remains untested on hardware; one healthy boot does not close earlier degraded RX.
+- control-full-fleet: 270s, all ten capable Nodes, stable single BLE ownerCOM20,
+  41..49 unique applied generations per Node, all mature applications ACKed.
+  Max renewal gap13.412s vs15s lease: limited margin; needs further qualification.
+  Producers paused180s; every Node drained. Cumulative boot-session admission403
+  equals354 persisted ACK outcomes +49 suppressed, with zero full/reject/expiry/
+  ACK-overflow counters. These are not independent per-ID SD verification.
+  Core TX failures/retry exhaustion remain nonzero; do not describe radio as loss-free.
+- control-full-fleet-resume: all ten confirmed paused=0 after the drain test.
+
+All flashes were app0-only at0x10000, with backups and equal before/after hashes
+for SPIFFS and protected low flash. Core/eight Nodes run fast-start bench image
+5ac8e73d0be24701d6f6a1e7d19fceaa8f9f65809bbf3c67657246fc4da5dd91;
+COM18/20 run same control code before UI startup change, image
+b2a9af500d4a849de9ece83cc27366c82d5d3414703a3569bafff4fbecba8f0d.
+Normal compile image226bf361893d2903c98dd767887ac5e80fa859ba224fa768d3ccb15025e1f98f
+fits app partition and has correct normal marker; not flashed.
+
+Not field release. Remaining original gates include controlled loss/saturation,
+independent numbered-record SD accounting, reboot-ledger semantics, complete
+role transition path and repeated cycles, profile matrix, production metrics,
+startup anomaly investigation, altitude audit, final normal deployment and
+endurance. Preserve Home/settings; real geofence-exit check belongs to field trial.
+
+Renewal traffic follow-up:
+Retry retains binding confirmation across renewal generations and sends Hello
+only until a matching Applied ACK. Changed session or discovery capability
+resets confirmation. Native cases cover invalid ACK and all reset conditions.
+Core-only pilot imagef36709d247e24807d7ada58c093a228a89f00d23b52c21877ed0d4981fbb8ca4
+rebound all ten Nodes after app-only flash. The restart interval recorded COM20
+queue-full4/expired-age1 and COM21queue-full14. These are retained baseline
+outcomes, not excused as a clean run.
+Subsequent270s control-renewal-fleet passed with no additional Node error counters,
+all queues drained, all ten assignments converged, one stable BLE ownerCOM21.
+Sequential window comparison: max renewal gap13.412->8.263s; accepted Core sends
+1275->610 over~260s; failed completions217->53; exhausted frames49->10; queue-full
+admission attempts233->0. Ambient observations differed; not a controlled causal
+throughput comparison. Nonzero transmit failures remain. Counter baselines and
+raw captures preserve the restart outcomes and cumulative accounting.
+Normal buildfb3b0e8b887139d6a68e27d3bc7b7319330619f04ca7002f7ad227442f3a5517
+passed app size/variant validation, not flashed. Original outstanding gates remain.

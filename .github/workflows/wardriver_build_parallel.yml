@@ -11,19 +11,45 @@ on:
 
 jobs:
   test_solo_scheduler:
-    name: Test SOLO yield scheduler
+    name: Test native firmware contracts
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Build and run native dwell tests
-        run: |
-          g++ -std=c++17 -Wall -Wextra -Wpedantic \
-            -Isrc src/ChannelDwell.cpp tools/test_channel_dwell.cpp \
-            -o /tmp/test_channel_dwell
-          /tmp/test_channel_dwell
+      - name: Build and run native firmware tests
+        run: python3 tools/run_native_tests.py --out /tmp/c5-native-tests
+      - name: Test queue watermark capture checks
+        run: python3 tools/test_queue_watermarks.py
       - name: Test BLE lifecycle contract
         run: python3 tools/test_ble_lifecycle.py
+      - name: Test BLE lifecycle failures and retries
+        run: python3 tools/test_ble_lifecycle_runtime.py --out /tmp/c5-ble-lifecycle
+      - name: ESP-NOW SDK lifecycle ordering
+        run: python3 tools/test_transport_lifecycle_runtime.py --out /tmp/c5-transport-lifecycle
+      - name: Test role transition failure handling
+        run: python3 tools/test_role_transition_runtime.py --out /tmp/c5-role-transition
+      - name: Queued role request runtime
+        run: python3 tools/test_role_request_runtime.py --out /tmp/c5-role-request
+      - name: Startup role and log readiness
+        run: python3 tools/test_role_startup_runtime.py --out /tmp/c5-role-startup
+      - name: Web role caller validation
+        run: python3 tools/test_role_web_runtime.py --out /tmp/c5-role-web
+      - name: Test checked settings commits
+        run: python3 tools/test_settings_commit_runtime.py --out /tmp/c5-settings-commit
+      - name: Verify SD durability counters and retry offsets
+        run: python3 tools/test_sd_commit_runtime.py --out /tmp/c5-sd-commit
+      - name: Bounded firmware directory inventory
+        run: python3 tools/test_firmware_inventory_runtime.py --out /tmp/c5-firmware-inventory
+      - name: Incremental SD menu enumeration
+        run: python3 tools/test_sd_menu_runtime.py --out /tmp/c5-sd-menu
+      - name: Solo admission rejection and retry
+        run: python3 tools/test_solo_admission_runtime.py --out /tmp/c5-solo-admission
+      - name: Verify Solo BLE callback handoff and admission
+        run: python3 tools/test_solo_ble_runtime.py --out /tmp/c5-solo-ble
+      - name: Node admission paths
+        run: python3 tools/test_node_send_admission.py
+      - name: Node admission outcome accounting
+        run: python3 tools/test_node_admission_runtime.py --out /tmp/c5-node-admission
       - name: Test Node Wi-Fi counter contract
         run: python3 tools/test_node_wifi_counters.py
       - name: Test Pager integration contract
@@ -61,8 +87,8 @@ jobs:
       fail-fast: false
       matrix:
         board:
-          - { name: "ESP32-C5-DevKitC-1",            flag: "C5_WARDRIVER",              fbqn: "esp32:esp32:esp32c5:PartitionScheme=min_spiffs,PSRAM=enabled",                                                file_name: "esp32c5devkitc1",         tft: false, tft_file: "",                                   build_dir: "esp32c5",                    addr: "0x2000",   idf_ver: "3.3.0",    nimble_ver: "2.3.8",    esp_async: "bigbrodude6119/ESPAsyncWebServer",     esp_async_ver: "master" }
-          - { name: "LilyGo T-Dongle C5",            flag: "T_DONGLE_C5",              fbqn: "esp32:esp32:esp32c5:PartitionScheme=min_spiffs,PSRAM=enabled",                                                file_name: "lilygo_t_dongle_c5",      tft: false, tft_file: "",                                   build_dir: "esp32c5",                    addr: "0x2000",   idf_ver: "3.3.0",    nimble_ver: "2.3.8",    esp_async: "bigbrodude6119/ESPAsyncWebServer",     esp_async_ver: "master" }
+          - { name: "ESP32-C5-DevKitC-1",            flag: "C5_WARDRIVER",              fbqn: "esp32:esp32:esp32c5:PartitionScheme=min_spiffs,PSRAM=enabled",                                                file_name: "esp32c5devkitc1",         tft: false, tft_file: "",                                   build_dir: "esp32c5",                    addr: "0x2000",   idf_ver: "3.3.13",    nimble_ver: "2.5.2",    esp_async: "bigbrodude6119/ESPAsyncWebServer",     esp_async_ver: "master" }
+          - { name: "LilyGo T-Dongle C5",            flag: "T_DONGLE_C5",              fbqn: "esp32:esp32:esp32c5:PartitionScheme=min_spiffs,PSRAM=enabled",                                                file_name: "lilygo_t_dongle_c5",      tft: false, tft_file: "",                                   build_dir: "esp32c5",                    addr: "0x2000",   idf_ver: "3.3.13",    nimble_ver: "2.5.2",    esp_async: "bigbrodude6119/ESPAsyncWebServer",     esp_async_ver: "master" }
           
     steps:
       - name: Checkout Code
@@ -77,8 +103,9 @@ jobs:
 
       - name: Install Arduino-ESP32 Core v${{ matrix.board.idf_ver }}
         run: |
-          arduino-cli core update-index
-          arduino-cli core install esp32:esp32@${{ matrix.board.idf_ver }}
+          INDEX_URL=https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index --additional-urls "$INDEX_URL"
+          arduino-cli core install esp32:esp32@${{ matrix.board.idf_ver }} --additional-urls "$INDEX_URL"
 
       - name: Verify Installed Cores
         run: arduino-cli core list
@@ -89,7 +116,7 @@ jobs:
       #    sketch-names: TestFile.ino
       #    arduino-board-fqbn: esp32:esp32:esp32s2
       #    arduino-platform: esp32:esp32@${{ matrix.board.idf_ver }}
-      #    platform-url: https://github.com/espressif/arduino-esp32/releases/download/${{ matrix.board.idf_ver }}/package_esp32_dev_index.json
+      #    platform-url: https://espressif.github.io/arduino-esp32/package_esp32_index.json
 
       #- name: Verify Installed Cores Again
       #  run: arduino-cli core list
@@ -191,35 +218,14 @@ jobs:
         run: |
           pip install esptool
 
-      - name: Modify platform.txt
-        run: |
-          if [[ ${{ matrix.board.idf_ver }} == "2.0.11" ]]; then
-            for i in $(find /home/runner/.arduino15/packages/esp32/hardware/esp32/ -name "platform.txt"); do
-              sed -i 's/compiler.c.elf.libs.esp32c3=/compiler.c.elf.libs.esp32c3=-zmuldefs /' "$i"
-              sed -i 's/compiler.c.elf.libs.esp32s3=/compiler.c.elf.libs.esp32s3=-zmuldefs /' "$i"
-              sed -i 's/compiler.c.elf.libs.esp32s2=/compiler.c.elf.libs.esp32s2=-zmuldefs /' "$i"
-              sed -i 's/compiler.c.elf.libs.esp32=/compiler.c.elf.libs.esp32=-zmuldefs /' "$i"
-              cat "$i" | grep compiler.c.elf.libs.esp32c3
-              cat "$i" | grep compiler.c.elf.libs.esp32s3
-              cat "$i" | grep compiler.c.elf.libs.esp32s2
-              cat "$i" | grep compiler.c.elf.libs.esp32
-            done
-          fi
-          
-          if [[ ${{ matrix.board.idf_ver }} == "3.3.0" ]]; then
-            for i in $(find /home/runner/.arduino15/packages/esp32/hardware/esp32/ -name "platform.txt"); do
-              sed -i 's/compiler.c.elf.extra_flags=/compiler.c.elf.extra_flags=-Wl,-zmuldefs /' "$i"
-            done
-          fi
-
       - name: Build C5 Wardriver for ${{ matrix.board.name }}
         uses: ArminJo/arduino-test-compile@eed4b1b5e14c0f1fcb16945a3033d1e0c90e38ba
         with:
           sketch-names: src.ino
           arduino-board-fqbn: ${{ matrix.board.fbqn }}
-          extra-arduino-cli-args: "--warnings none --build-property compiler.cpp.extra_flags='-D${{ matrix.board.flag }}'"
+          extra-arduino-cli-args: "--warnings none --build-property compiler.cpp.extra_flags='-D${{ matrix.board.flag }}' --build-property compiler.c.elf.extra_flags=-Wl,-zmuldefs"
           arduino-platform: esp32:esp32@${{ matrix.board.idf_ver }}
-          platform-url: https://github.com/espressif/arduino-esp32/releases/download/${{ matrix.board.idf_ver }}/package_esp32_dev_index.json
+          platform-url: https://espressif.github.io/arduino-esp32/package_esp32_index.json
 
       - name: Rename C5 Wardriver ${{ matrix.board.name }} bin
         run: |
