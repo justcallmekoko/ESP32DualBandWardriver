@@ -25,7 +25,8 @@ static constexpr size_t NUM_SCAN_CHANNELS = sizeof(scan_channels);
 #define portENTER_CRITICAL(x) ((void)(x))
 #define portEXIT_CRITICAL(x) ((void)(x))
 enum {SOLO_MODE=1, CORE_MODE=3, NODE_MODE=2, DOCK_STATE_NONE=0, WIFI_STA=1,
-      WIFI_SCAN_RUNNING=-1, ESP_OK=0, WIFI_STANDBY=0, WARN_MSG=1, ESPNOW_CHANNEL=6};
+      WIFI_SCAN_RUNNING=-1, ESP_OK=0, WARN_MSG=1, ESPNOW_CHANNEL=6};
+#define WIFI_STANDBY 0
 using wifi_second_chan_t=int;
 static constexpr int WIFI_SECOND_CHAN_NONE=0;
 static int deliveryMux=0, rxDepth=0, ackDepth=0;
