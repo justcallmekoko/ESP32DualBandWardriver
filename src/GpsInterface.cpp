@@ -1,4 +1,5 @@
 #include "GpsInterface.h"
+#include "GpsTimestamp.h"
 
 #ifdef HAS_GPS
 
@@ -24,12 +25,7 @@ void GpsInterface::begin() {
   if (GPS.available()) {
     Logger::log(GUD_MSG, "GPS Attached Successfully");
     this->gps_enabled = true;
-    while (GPS.available()) {
-      //Fetch the character one by one
-      char c = GPS.read();
-      //Pass the character to the library
-      nmea.process(c);
-    }
+    this->main();
   }
   else {
     this->gps_enabled = false;
@@ -451,29 +447,15 @@ String GpsInterface::generateType(){
 
 // Thanks JosephHewitt
 String GpsInterface::dt_string_from_gps(){
-  //Return a datetime String using GPS data only.
-  String datetime = "";
-  if (nmea.isValid() && nmea.getYear() > 0){
-    datetime += nmea.getYear();
-    datetime += "-";
-    datetime += nmea.getMonth();
-    datetime += "-";
-    datetime += nmea.getDay();
-    datetime += " ";
-    datetime += nmea.getHour();
-    datetime += ":";
-    datetime += nmea.getMinute();
-    datetime += ":";
-    datetime += nmea.getSecond();
-  }
-  return datetime;
+  char datetime[20];
+  formatGpsTimestamp(datetime, nmea.isValid(), nmea.getYear(), nmea.getMonth(),
+                     nmea.getDay(), nmea.getHour(), nmea.getMinute(), nmea.getSecond());
+  return String(datetime);
 }
 
-void GpsInterface::setGPSInfo() {
+void GpsInterface::setGPSInfo(bool fix) {
   String nmea_sentence = String(nmea.getSentence());
   if(nmea_sentence != "") this->nmea_sentence = nmea_sentence;
-
-  bool fix = nmea.isValid();
 
   if ((fix) && (!this->good_fix))
     Logger::log(GUD_MSG, "GPS acquired fix!");
@@ -484,7 +466,7 @@ void GpsInterface::setGPSInfo() {
   this->nav_system = nmea.getNavSystem();
   this->num_sats = nmea.getNumSatellites();
 
-  this->datetime = this->dt_string_from_gps();
+  this->datetime = fix ? this->dt_string_from_gps() : String();
 
   this->lat = String((float)nmea.getLatitude()/1000000, 7);
   this->lon = String((float)nmea.getLongitude()/1000000, 7);
@@ -515,6 +497,12 @@ float GpsInterface::getAlt() {
   return this->altf;
 }
 
+String GpsInterface::getAltitudeCsv() {
+  int32_t millimetres = 0;
+  if (!getFixStatus() || !csvAltitude.get(millis(), millimetres)) return String();
+  return String(double(millimetres) / 1000.0, 2);
+}
+
 String GpsInterface::getDatetime() {
   return this->datetime;
 }
@@ -528,7 +516,7 @@ int GpsInterface::getNumSats() {
 }
 
 bool GpsInterface::getFixStatus() {
-  return this->good_fix;
+  return good_fix && uint32_t(millis() - lastFixMs) < GpsAltitude::MaxAgeMs;
 }
 
 String GpsInterface::getFixStatusAsString() {
@@ -646,20 +634,22 @@ String GpsInterface::getNmeaNotparsed() {
 
 void GpsInterface::main() {
   while (GPS.available()) {
-    //Fetch the character one by one
-    char c = GPS.read();
-    //Serial.print(c);
-    //Pass the character to the library
-    nmea.process(c);
+    const char c = GPS.read();
+#ifdef C5_BENCH_MODE
+    if (benchInputHeld) continue;
+#endif
+    if (!nmea.process(c)) continue;
+    const char* sentence = nmea.getSentence();
+    const uint32_t now = millis();
+    csvAltitude.observe(sentence, now);
+    // MicroNMEA also reports completion for unknown or checksum-failed sentences.
+    if (sentence[0] != '$' || sentence[1] != 'G' || !sentence[2] ||
+        (strncmp(sentence + 3, "GGA,", 4) && strncmp(sentence + 3, "RMC,", 4)) ||
+        !MicroNMEA::testChecksum(sentence)) continue;
+    const bool fix = nmea.isValid() && nmea.getNumSatellites() > 0;
+    if (fix) lastFixMs = now;
+    setGPSInfo(fix);
   }
-
-  uint8_t num_sat = nmea.getNumSatellites();
-
-  if ((nmea.isValid()) && (num_sat > 0))
-    this->setGPSInfo();
-
-  else if ((!nmea.isValid()) && (num_sat <= 0)) {
-    this->setGPSInfo();
-  }
+  if (good_fix && !getFixStatus()) setGPSInfo(false);
 }
 #endif

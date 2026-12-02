@@ -1,0 +1,37 @@
+Checked lifecycle prerequisites for shared role transitions
+
+Source base fa4de1f. Current role UI/web/startup paths remain ununified; this is
+not evidence that mode switching now satisfies the original role requirements.
+
+WiFiOps BLE lifecycle methods now return success/failure. Initialization checks
+NimBLEDevice::init and scan pointer allocation; failed cleanup retains ownership
+state for a later deinit retry. Teardown checks scan-stop success, bounds our
+isScanning wait to 5000ms, and retains the pointer/state on failure. A failed
+SDK teardown restores the scan callback. Successful teardown continues using
+NimBLEDevice::deinit(false), preserving the SDK-owned singleton. Scan dispatch
+checks initialized/pointer state before dereferencing. Dock paths remain failed
+and retry rather than report successful BLE resume after a failure. Diagnostic
+cycle/start/stop reports include the returned result.
+
+Limit: this bounds the application's scan wait, NOT time spent inside SDK calls.
+The host harness cannot prove SDK task shutdown, callback quiescence, or hardware
+heap behavior. Those need the actual device lifecycle runs.
+
+Buffer::flushPending returns whether save() consumed all buffered bytes, leaving
+unsaved data intact on failure. log open uses this existing preservation gate.
+This means sink acceptance; serial-only output is not durable storage. Core uses
+checked SD writes/fsync as before. Shared role transition must stop producers
+before flushing and check this result before discarding/rebinding state.
+Existing SD fault fixtures now require flushPending=false for failed/short writes,
+true on successful retry, and explicitly report sync failure/retry/empty outcomes.
+These newly extended fixture assertions have not yet run on hardware.
+
+Validation: BLE runtime harness extracts the actual two method bodies and compiles
+against fault-controllable SDK stubs. It first failed against old void methods;
+after implementation passed init failure, null allocation, failed allocation
+cleanup, idempotence, stop rejection, stop timeout, SDK teardown failure with
+callback restoration, retry and restart. CI invokes the same harness with g++.
+Zig host run passed. All16 native tests and BLE/Pager/release Python contracts
+passed. Firmware build and device validation still required before acceptance.
+
+Hardware radio canary passed at source73f305f: captures/checked-lifecycle-radio; Core1 BLE stop/start, NodeCOM23 three cycles, all heap checks good, full fleet converged/resumed without lease expiry or checked error counters. Bothapp-onlyflashes verified SPIFFS and protected lowflash unchanged. Nodeactive-scan overlap not established; no role-matrix claim. Checked flush fixture still running in separate capture.

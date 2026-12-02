@@ -18,6 +18,7 @@
 
 class Logger {
 public:
+  static void log(uint8_t type, const char* msg);
   static void log(uint8_t type, String msg);
 
   // Ring buffer — public so serveConfigPage() can read it directly

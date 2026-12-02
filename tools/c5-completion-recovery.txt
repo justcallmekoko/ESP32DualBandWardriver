@@ -1,0 +1,63 @@
+Node failed-completion recovery — 2026-11-23
+
+Problem: ESP-NOW can accept a TEXT send and later report MAC-layer failure.
+The old Node history then suppressed that observation despite the failure.
+
+Repair: each accepted Node observation has a nonzero per-send counter. The
+send callback extracts that counter from a bounded plaintext TEXT frame and
+queues a four-byte notice. The main loop reopens only the history slot still
+carrying that counter. Late notices cannot invalidate newer observations.
+The queue holds 32 notices. Overflow requests a main-loop history reset, which
+permits fresh observations (and may produce duplicates). No old payload is
+retained or replayed with the Core's later GPS coordinates.
+
+Limits: this is fresh-scan eligibility, not guaranteed packet delivery or
+durable storage. An observation must be seen again. Protected/unknown frames
+are deliberately ignored by the decoder; encrypted fleets are not qualified.
+Pager receipt ACK format and meaning are unchanged. No Node ACK retry protocol
+was added. Cache eviction and a radio success do not establish SD durability.
+
+Builds: Arduino ESP32 3.3.2 / IDF 5.5.1, ESP32-C5 min_spiffs, PSRAM enabled.
+Diagnostic node-completion.bin SHA256:
+c051292e0c000406cd00f9bebdba6f3223df2be5f238beb28ef7321815d2a04f
+Normal node-completion-normal.bin SHA256:
+37e16f040e902f8585ee4f5b0752a30ca1fb8b07da7d3dffc3af0705e937e1da
+Both compiled. Matching ELF files are preserved in the workspace build folder.
+Diagnostic sketch 1837656 bytes, static RAM 64912; normal sketch 1843088 bytes,
+static RAM 62248. Normal has no diagnostic admin/geofence bypass.
+
+COM18 app-only flash: inventory/node-completion-COM18/verification.json.
+Image verified, low flash and SPIFFS identical before/after flashing.
+No Core flash was performed for this milestone.
+
+Hardware probes: captures/node-completion-probes, 150 seconds, all eleven ports.
+Two probes passed remembered/reopened/retried/stale_preserved/other_ignored/
+overflow_reset/restored checks. Synthetic records never enter the radio path.
+COM18 intentionally rebooted into hold mode then back into scan mode (2,0).
+No serial errors or crash markers. All ten assignments matched the Core and
+partitioned all 40 channel indices. SD snapshot 8855 bytes read back completely.
+Core cumulative final SD accounting 9043 requested/9043 written; not all bytes
+were generated during this capture. Source guards, decoder static assertions,
+six flash-guard tests, two capture-reset tests and three TX snapshot tests pass.
+
+Live outage: captures/node-completion-outage, 240 seconds, Core held in reset
+for 70 seconds. No serial errors/crash markers; one intentional Core boot,
+no COM18 boots. Final COM18 recovery queued=42/reopened=42/stale=0/overflow=0/
+resets=0, matching 42 failed TEXT completions. All captured types were known.
+Four distinct MACs observed by COM18 before Core reset release were received
+from COM18 afterward. This supports fresh-rescan recovery, not a packet-ID proof.
+All ten nodes converged exactly. After Core boot:42 TEXT receipts/42 ACKs,
+23 append attempts;2478 requested/written SD bytes, no short/open/queue errors.
+SD snapshot2378 bytes/24 lines read back completely. The final RX processed
+count lagged offered by one in a non-simultaneous sample; no queue-full event.
+Post-settling exact content/time correlation:13 observations/10 matches. Two
+unmatched on COM18 and one on older COM24 remain best-effort delivery gaps;
+reopening a history entry cannot guarantee another sighting before capture ends.
+No lossless-delivery claim is made.
+
+Current hardware: COM18 runs this diagnostic, Core retains tx-types diagnostic
+6ea8a133..., nine other nodes retain assignment diagnostic65931c50.... Core is
+collecting with explicit bench bypass; COM18 is back in scan mode0. No capture,
+flash or build remains active. Full-fleet deployment, regression/disruptions,
+two-hour soak, normal fleet validation and field packaging remain required.
+This milestone does not establish field readiness or production release.

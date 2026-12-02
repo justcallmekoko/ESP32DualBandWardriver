@@ -1,0 +1,32 @@
+C5 STORAGE RECOVERY VALIDATION - 2026-11-23 UTC
+
+The old save path discarded both buffers after file-open failure or short write.
+An isolated on-device Buffer probe reproduced this in eight cases: two buffer
+orders times open failure, zero write, short first buffer and short second buffer.
+All eight failed retained-data and exact-recovery checks with the old save path.
+
+The repaired save path removes only the filesystem-accepted prefix and stops at
+the first short write. The identical probe passed all eight cases, including new
+data appended before retry and complete byte-for-byte SD readback. Fault hooks
+are per-instance and bench-only; the live collection buffer is never faulted.
+See c5-bench.txt for commands and check_storage_probe.py for capture validation.
+
+Both SDK 3.3.2 diagnostic and normal builds passed. The Core alone was updated,
+writing app0 at 0x10000 after backing up its prior application and validating its
+live identity/partition map. Protected low flash and SPIFFS matched before/after.
+Deployed diagnostic SHA256:
+0abbea23b3167769e1916d1e0dfc3f619a00642304d12f280c093a33368efa29
+
+A clean 180-second Core-restart capture without injected faults ended with all
+ten nodes matching Core v11 and covering all 40 channel indices once. Post-reset
+SD writes were 1177/1177 bytes, with full snapshot readback. No observed crashes,
+serial errors, buffer-full drops, RX/ACK queue overflow or SD errors. One record
+without ACK, one no-GPS rejection and 11 TX completion failures remain visible.
+
+This is bounded RAM recovery from software-injected temporary failures, not a
+power-loss durability guarantee or physical card-removal qualification. Serial
+output modes and SOLO callback concurrency were not hardware tested. Log rollover
+still resets pending buffers; duplicate/admission ordering and durable record
+ACK/retransmission remain separate work. No release approval is implied.
+Full evidence resides in the parent workspace's STORAGE-MILESTONE.txt and
+captures/storage-baseline, storage-recovery and storage-clean-restart.

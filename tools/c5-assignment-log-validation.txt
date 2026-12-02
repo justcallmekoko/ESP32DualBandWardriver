@@ -1,0 +1,36 @@
+Assignment logging experiment, 2026-11-24 UTC
+
+Problem: assignment enqueue handlers printed the entire Node table while
+draining received packets. In the original eight-injector failure's 22-second
+window, 68 tables accounted for 54,709 of 90,592 serial bytes at 115200 baud.
+The observed table spans totaled 4.488 seconds (host timestamps, not an exact
+measurement of main-task blocking). Removed the two per-assignment dumps;
+periodic and explicitly requested tables remain available.
+
+Build: bench, Arduino ESP32 3.3.2, application 1,875,408 bytes, static RAM 84,384.
+Core image SHA256:
+c635fdccda9e6bca7854ea7dfaa714311add612eee92edb13f3c8703a2f145c5
+Exact source archive: build/table-log-source (parent workspace).
+Core app0-only flash verified; SPIFFS and protected low flash unchanged.
+All ten Nodes retained their prior firmware.
+
+Hardware repeat: captures/table-log-fixture-8-node, 215 seconds, eight Nodes
+injecting twelve numbered observations each with all ten Nodes connected.
+Independent reconciliation: 96 admitted, 96 persisted terminal ACKs, 96 SD
+rows, zero duplicate rows; all ten ambient producers resumed. Zero lease
+expirations observed, but Core RX overflow increased from zero to 62.
+The unmodified overall checker FAILS. This is not a complete overload fix.
+
+Comparison limitations: Core restart elected COM30 as BLE owner, outside the
+eight injectors, unlike the original run's COM19. The Core build also includes
+the separately committed altitude-validity guard. No claim that logging alone
+caused the original lease expirations or that this experiment proves continuity
+under every load. Native altitude tests passed for the current source.
+
+Next evidence: accepted Node TX logs peak at 68 per rolling 500 ms and 119 per
+second. COM24 sent successive records about 5 ms apart before any application
+ACK. RetryQueue permits every queued record to be transmitted without an ACK;
+the per-send driver completion flag does not bound unacknowledged records.
+Investigate an explicit bounded observation window, retaining retry/expiry
+accounting and meaningful throughput. Do not increase queue sizes or weaken
+the overall checker to make this result pass.

@@ -61,7 +61,7 @@ jobs:
             -o "$HOME/.arduino15/package_index.json"
           curl -fsSL https://espressif.github.io/arduino-esp32/package_esp32_index.json \
             -o "$HOME/.arduino15/package_esp32_index.json"
-          arduino-cli core install esp32:esp32@3.3.0 \
+          arduino-cli core install esp32:esp32@3.3.13 \
             --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
       - name: Install firmware build dependencies
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -77,7 +77,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: h2zero/NimBLE-Arduino
-          ref: 2.3.8
+          ref: 2.5.2
           path: build-libraries/CustomNimBLE-Arduino
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -119,9 +119,6 @@ jobs:
           repository: pololu/apa102-arduino
           ref: 3.0.0
           path: build-libraries/CustomAPA102
-      - name: Apply ESP32-C5 compatibility flags
-        run: |
-          find "$HOME/.arduino15/packages/esp32/hardware/esp32" -name platform.txt -exec sed -i 's/compiler.c.elf.extra_flags=/compiler.c.elf.extra_flags=-Wl,-zmuldefs /' {} +
       - name: Build every registry target and generate metadata
         run: |
           mapfile -t TARGETS < <(python3 - <<'PY'
@@ -146,6 +143,7 @@ jobs:
               --libraries "$GITHUB_WORKSPACE/build-libraries" \
               --warnings none \
               --build-property "compiler.cpp.extra_flags=-D$BUILD_FLAG" \
+              --build-property "compiler.c.elf.extra_flags=-Wl,-zmuldefs" \
               ./src
             arduino-cli compile \
               --fqbn "esp32:esp32:esp32c5:PartitionScheme=min_spiffs,PSRAM=enabled" \
@@ -153,6 +151,7 @@ jobs:
               --libraries "$GITHUB_WORKSPACE/build-libraries" \
               --warnings none \
               --build-property "compiler.cpp.extra_flags=-D$BUILD_FLAG" \
+              --build-property "compiler.c.elf.extra_flags=-Wl,-zmuldefs" \
               --show-properties=expanded \
               ./src > "$BUILD_DIR/arduino-build-properties.txt"
             TARGET_BUILD_ARGS+=(--target-build "$TARGET_ID=$BUILD_FLAG=$BUILD_DIR")

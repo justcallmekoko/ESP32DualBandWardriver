@@ -1,0 +1,35 @@
+GPS altitude validity --2026-11-24 UTC
+ReproducedwithinstalledMicroNMEA2.0.6:blankGGAaltitudequality0 becomesavailable
+0mm, thenvalidRMCrestoresfixwhilealtituderemains0. Baselinehostprobeinparent
+altitude-parser-probe.txt; integratedguardoutputaltitude-guard-integration-probe.txt.
+InitialprobeusedHHMMSSwithoutfraction;correctedtoHHMMSS.00afterdiscovering
+MicroNMEAparseTimeassumes9characters. Thatseparatelimitationisnotprovenlive.
+
+GpsAltitudevalidatescompletedGGAchecksum,quality1..5,nonemptystrictsigneddecimal
+field9andmetreunit. KeepsreceiverMSLdatum (field11geoidseparationisnotadded).
+Readingsolderthan10secondsreturnunavailable;invalidGGAclearsavailability.
+getAltitudeCsvrequirescurrentNMEAfixandfreshvalidatedheight;unknownexportsblank,
+actualzerostill0.00. AllfourCSVpathsuseit;legacyfloatgetterunchanged.
+10sboundisaconservativeexportfreshnesspolicy,notareceiveraccuracyclaim.
+
+Native-Wall-Wextra-Werrortestpassed:zero,negative,decimaltruncation,missing/bad
+numeric,overflow,invalidquality,wrongunits,checksumcorruption,ageboundary/wrap.
+IntegrationprobeagainstactualMicroNMEA:valid12.345mretained;blankGGAthenvalidRMC
+stillunavailable,fixingreproducedfalsezero. NoGPScoordinatesinjectedintohardware.
+Normalbuildpassed:1874544imagebytes,81048staticRAM,
+SHA7b0f796c0a7d3acc4704859bf654d1d59f260f0000d8d2d21eb6e98c33f02e2a.
+Notflashed;benchcompileandhardwareCSVvalidationstillrequired.
+
+Sources:installedMicroNMEA/src/MicroNMEA.cpp processGGA/getAltitude path.
+https://receiverhelp.trimble.com/oem-gnss/nmea0183-messages-gga.html
+https://api.wigle.net/csvFormat-1_6.html
+GGAfield9isMSLheight;WiGLEspecdoesnotspecifyverticaldatum. Receivercalibration
+andheightaccuracyarenotprovenbythiscodeaudit. Noellipsoidconversionadded.
+
+Live export check, 2026-11-24 UTC: core-priority-fixture-10-node contains120
+independently reconciled fixture SD rows. All120 altitude fields are finite,
+two-decimal values through the new guard; zero blank fields in this valid-GPS
+run. Observed range3.70..27.50 metres. Evidence: altitude-export-verification.json
+in that capture. This verifies the deployed CSV export path, not receiver
+accuracy, a calibrated physical height, or the historical Marauder offset.
+Invalid/missing/stale altitude cases retain their separate native/parser tests.

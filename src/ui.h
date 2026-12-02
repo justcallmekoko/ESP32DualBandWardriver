@@ -29,7 +29,7 @@ extern Switches c_btn;
 // ============================================================
 #define STATS_NEW    0  // New large-format stats screen (Screen 1)
 #define FULL_STATS   1  // Original stats screen (Screen 2)
-#define CHANNEL_POPULARITY 2  // Solo channel-popularity graph (Screen 3)
+#define CHANNEL_POPULARITY 2  // Solo/Core channel-popularity graph (Screen 3)
 #define SD_FILES          3  // SD file menu
 #define INCOGNITO         4  // Blank screen (Screen 4)
 
@@ -94,6 +94,10 @@ class UI {
     void addNodes(Menu * menu, String name, uint8_t color, Menu * child, int place,
                   std::function<void()> callable, uint32_t size = 0,
                   bool selected = false, String command = "");
+    File sdMenuDirectory;
+    uint32_t sdMenuStarted = 0, sdMenuMaxStep = 0;
+    unsigned sdMenuFiles = 0;
+    void serviceSDFileMenu();
     void setupSDFileList();
     void buildSDFileMenu();
     void buildNodesMenu(bool preserve_selection = false);
@@ -106,6 +110,9 @@ class UI {
     Menu* current_menu = nullptr;
     uint8_t stat_display_mode = 0;
 
+    #ifdef C5_BENCH_MODE
+    void debugLogMenu(bool open);
+    #endif
     void begin();
     void main(uint32_t currentTime);
 };

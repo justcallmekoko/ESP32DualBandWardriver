@@ -1,0 +1,77 @@
+C5 SETTINGS PRESERVATION AND NORMAL STARTUP - 2026-11-23 UTC
+
+Confirmed former startup paths allowed automatic SPIFFS format, default-file
+replacement after unreadable settings, and ignored normal settings-load failure.
+Startup now mounts without formatting and loads the existing file read-only.
+Missing/unreadable files, malformed JSON, a non-array Settings field, or missing/
+wrong-type format sentinel fail without altering the loaded state or files.
+All builds halt with serial/display guidance after load failure. Startup no
+longer dumps the complete settings values. This is not complete schema validation
+or removal of every existing credential-bearing diagnostic elsewhere in firmware.
+
+Fresh/unprovisioned devices now require deliberately provisioned settings; startup
+does not manufacture defaults or repair corrupt configuration. Existing explicit
+settings edits and legacy missing-key behavior outside this loader are unchanged.
+
+Hardware probe: Settings::loadFile, the production reader used by begin(), was
+tested using seven isolated SD fixtures: malformed JSON, missing Settings,
+non-array Settings, empty array, wrong sentinel type, supported document and
+missing file. All 7/7 passed, including unchanged file bytes and preservation of
+the preceding loaded state after rejection. Live SPIFFS was never corrupted to
+test mount failure; no-format behavior is verified in source, not fault-injected
+on the user's filesystem. A source guard failed before repair and passes after.
+
+Bench capture captures/settings-safe (115s, Core-only restart): all ten nodes
+match Core v11 and all 40 indices once. No node boots, detected crashes or serial
+errors. Final Core: 44 texts/44 ACK queues, 20 append attempts, 2397/2397 SD bytes;
+2397-byte snapshot (22 lines including headers) read back completely. No buffer,
+RX/ACK queue or SD errors. 22 aggregate TX failures remain visible.
+Read-only SD inventory found zero root .bin files before normal deployment.
+
+Normal capture captures/settings-normal (180s, Core-only restart): normal image
+identity, supported saved settings, no SD firmware update, ordinary admin mode,
+explicit RAM-only wardrive exit, Core role, log startup and initialization all
+observed. Saved Home geofence loaded and entered; 11 record rejections observed.
+All ten nodes match Core v11 with all indices covered once; no node boots,
+detected crashes or serial errors. Nodes still use diagnostic assignment firmware;
+this is normal Core startup qualification, not an all-normal fleet/long-run test.
+Normal firmware excludes diagnostic fault commands and geofence/admin bypass
+markers. Outside-geofence normal collection is not proven by this indoor run.
+The normal log download endpoint returned HTTP 401; no authenticated download
+was attempted. Do not claim SD readback for the normal run.
+
+Builds use SDK 3.3.2. Bench sketch1833686/staticRAM62000; normal1841548/61440.
+Bench build/core-settings-safe.bin SHA256:
+84ccc7312dbdd11ffdc2d918705533df4dfb4418c7263f24eaf3cbda926d504c
+Normal build/core-settings-safe-normal.bin SHA256:
+479af636f2f672cc253505fa48fada4ea38d265f7e61884fbb4c53b888afb1ee
+The normal-only marker was added after the bench build; it is compiled out of
+bench. The rest of their production source is identical.
+
+Flasher now requires explicit --variant normal and a matching normal marker;
+bench remains the default. It rejects mixed/wrong variant, wrong chip ID, changed
+board identity, shifted partitions, overflow and non-app images. Six guard tests
+pass, including failing pre-change normal/chip checks. Existing mandatory image
+hash, full app backup, sole app0 write tuple, sector bounds, post-write image
+verification and protected-region equality remain intact.
+
+Core app0 only flashed: inventory/settings-safe-flash and settings-normal-flash.
+Read-only application re-verification after normal runtime:
+inventory/settings-normal-runtime. SPIFFS matches original before and after all
+operations and normal runtime:
+fd8f12457ae66d051d8684bcc5445d9fa95625aa0b691818b2df719aa2879569
+Within each flash operation protected low flash is unchanged. Across normal
+runtime, 709 changed bytes were confined to NVS (0x903b..0xbf78); bootloader,
+partition table and OTA metadata are unchanged. Cause of NVS writes was not
+instrumented; normal Wi-Fi initialization/connection uses SDK NVS state. Do not
+claim all low flash was immutable across runtime.
+
+Current hardware: Core normal image above; ten nodes remain diagnostic assignment
+image65931c50eef9c3ee94fdea1c3d940c9b3b50dd785e46e115f707f48d66807759.
+Readback reset returned Core to its normal admin phase on the configured WLAN.
+No capture/build/flash process remains running. Next bench work must deliberately
+exit admin or restore the diagnostic Core app, using the same protected flasher.
+
+Remaining: node delivery investigation/repair, repeated disruptions, multi-hour
+final-candidate testing, normal fleet validation and field package. No publication
+or production-release claim. See parent FIELD-READINESS.txt.

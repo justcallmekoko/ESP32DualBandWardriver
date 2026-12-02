@@ -1,0 +1,59 @@
+Bounded observation send window -- candidate, 2026-11-24 UTC
+
+Evidence: the eight-injector experiment table-log-fixture-8-node persisted all
+96 numbered records but overflowed the Core RX queue 62 times. Node TX logs
+show successive distinct records approximately 5 ms apart, before a Core ACK.
+RetryQueue previously admitted every due slot to transmission; the ESP-NOW
+completion flag bounded concurrent driver calls, not unacknowledged records.
+
+Change: at most two distinct records per Node await an application response.
+A Received ACK releases transport credit but retains the record for a durable
+terminal ACK. A retry of a received record reacquires credit. Lost-ACK retries
+of already outstanding records remain eligible. Backpressure retains occupied
+credit through the existing retry delay. Terminal ACK and expiry release the
+slot. Local API rejection defers without consuming credit or a radio attempt.
+Queue capacity, age/attempt limits, lease bounds and Core queue are unchanged.
+Production delivery reports now expose unacked and window counts.
+
+test_delivery_window.cpp failed on the original implementation: the third
+distinct record was available immediately despite two unanswered sends.
+After the change it passes, including Received-versus-persisted ownership,
+backpressure, lost ACK retry, driver rejection, stale/duplicate ACKs, expiry,
+and receipt-only records competing for credit when their terminal ACK is lost.
+Existing delivery queue, protocol, observation and ledger tests also pass,
+compiled with -std=c++11 -Wall -Wextra -Werror.
+
+Bench build passed: 1,875,504 application bytes; static RAM 84,384 bytes.
+SHA256 ccaaf7ac609ad5db6716f5d34fe3ef14d49c4dc2440e7b3cd2d59bd099215929
+Exact archive is build/window-source in the parent workspace.
+Hardware load/throughput qualification is PENDING. Two is a candidate window,
+not an established optimum or a guarantee against overflow during long stalls.
+Do not claim this closes eight/ten-Node load or other field-readiness gates.
+
+Hardware update, 2026-11-24 UTC:
+All eleven boards received the candidate through guarded app-only flashes.
+SPIFFS and protected low flash were unchanged (window-entire-fleet.json).
+The 70-second window-startup capture passed convergence, SD readback and
+clean checks, with GPS valid.
+
+The 215-second window-fixture-8-node test reconciled 96 admitted records,
+96 persisted terminal ACKs and 96 independent SD rows, with no duplicates.
+Core RX overflow stayed zero; all ten ambient producers resumed. OVERALL
+FAIL: COM19 and COM22 each experienced one assignment lease expiration.
+Last fixture ACK arrived 33.108 seconds after batch admission; 295 accepted
+radio sends were logged. The previous table-log-only run took 7.026 seconds
+and 344 sends. Both runs had COM30 as BLE owner outside the eight injectors,
+but ambient conditions and channel allocation can vary. Neither throughput
+nor control continuity is qualified. The ten-injector test remains on hold.
+
+During the failing load, Core TX reached depth 8 and its cumulative full
+counter reached 948, with 268 failed sends and 63 exhausted frames by the end
+of the burst. The native counterexample test_core_tx_priority.cpp currently
+FAILS: a fresh assignment for Node 2 cannot dispatch while an unrelated data
+ACK for Node 1 waits through its 50 ms retry backoff. It also checks that an
+in-flight send is never preempted.
+
+Next: evaluate ready-control priority while preserving pairing-reply ordering,
+peer encryption setup, callback ownership, expiry and data progress. The
+counterexample proves head-of-line blocking; it does not yet establish that
+this explains both hardware lease expirations. Hardware comparison is required.

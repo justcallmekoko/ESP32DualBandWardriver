@@ -29,7 +29,7 @@ void Display::begin() {
 
   tft->setRotation(3);
 
-  this->drawMonochromeImage160x80(logo2, 160, 80);
+  tft->drawBitmap(LogoX, LogoY, startupLogo, LogoWidth, LogoHeight, ST77XX_WHITE);
 
   this->ctrlBacklight(true);
 }
@@ -51,30 +51,6 @@ void Display::drawCenteredText(String text, bool centerVertically) {
 
   tft->setCursor(x, y);
   tft->print(text);
-}
-
-// https://javl.github.io/image2cpp/
-void Display::drawMonochromeImage160x80(const uint8_t* imageData, int width, int height) {
-  tft->startWrite();
-
-  for (int y = 0; y < height; y++) {
-    for (int x = 0; x < width; x++) {
-      int byteIndex = (y * (width / 8)) + (x / 8);
-      uint8_t byteVal = pgm_read_byte(&imageData[byteIndex]);
-
-      // MSB first (bit 7 is leftmost pixel)
-      bool pixelOn = (byteVal >> (7 - (x % 8))) & 0x01;
-      uint16_t color = pixelOn ? ST77XX_WHITE : ST77XX_BLACK;
-
-      // Adjust for rotation 3 (landscape)
-      int x_rot = x;
-      int y_rot = y;
-
-      tft->writePixel(x_rot, y_rot, color);
-    }
-  }
-
-  tft->endWrite();
 }
 
 void Display::ctrlBacklight(bool on) {

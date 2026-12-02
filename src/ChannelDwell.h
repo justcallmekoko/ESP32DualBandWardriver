@@ -11,6 +11,6 @@ uint8_t selectSoloBonusChannels(const uint16_t* yields_per_second,
                                 uint8_t* selected_channels,
                                 uint8_t maximum_selected);
 
-uint8_t calculatePopularityBarHeight(uint16_t channel_popularity,
-                                     uint16_t peak_popularity,
+uint8_t calculatePopularityBarHeight(uint32_t channel_popularity,
+                                     uint32_t peak_popularity,
                                      uint8_t maximum_height);

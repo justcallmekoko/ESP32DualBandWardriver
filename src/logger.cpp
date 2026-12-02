@@ -15,6 +15,10 @@ void Logger::enableSDLog(bool enable) {
     Serial.println("[-] [DBG] SD debug logging disabled");
 }
 
+void Logger::log(uint8_t type, const char* msg) {
+  log(type, String(msg));
+}
+
 void Logger::log(uint8_t type, String msg) {
   String prefix = "";
 

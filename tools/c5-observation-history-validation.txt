@@ -1,0 +1,43 @@
+Observation history change, 2026-11-23
+
+Core and v2 Nodes distinguish Wi-Fi and BLE keys even when their MACs match.
+The bounded 200-entry history expires entries after 120 seconds. A v2 Node
+remembers only accepted queue admissions. Queue expiry reopens that generation;
+GPS/geofence terminal rejection allows retry after a five-second cooldown.
+Late outcomes cannot erase a newer generation. Session rollover clears history.
+Legacy Node and Solo history behavior is unchanged.
+
+Native test_observation_history.cpp covers kind separation, expiry including
+millis wrap, stale-generation protection, immediate reopening and cooldown.
+test_core_admission_integration.py checks that production admission uses the
+typed history and remembers only after successful buffer append.
+
+Diagnostic bench records test uses isolated SD files and restores the complete
+typed history, including entries displaced by fixtures. A heap snapshot avoids
+putting about 4 KB on the Arduino loop stack; allocation failure skips the test.
+Hardware captures/history-core-probe passed admission 3/3, rollover/capacity,
+and the same-MAC fixture: exactly one Wi-Fi row and one BLE row persisted,
+with both immediate repeats suppressed. This is not end-to-end delivery proof.
+
+Artifact observation-history-pilot.bin SHA256:
+9f6708f141ebe263c6250a58efee0db56750693f357c9a991bd060174dd9b5e0
+Arduino ESP32 3.3.2, C5_BENCH_MODE, app-only deployment; protected flash verified.
+The subsequent Core restart had degraded reception. Radio-only restart,
+Core BLE stop and one Node reboot did not recover it. A full Core CPU reboot
+with the same binary recovered all ten assignments and progressing RX/SD with
+no measured queue/storage/parse errors. Startup root cause remains unresolved.
+
+COM20 live v2/history pilot (captures/history-node-pilot, 330 seconds) passed
+exact Node-ID accounting after a producer pause and drain: 52 admitted,
+40 persisted ACK outcomes, 12 suppressed, zero pending/rejected/expired/full
+or ACK overflow. Queue high-water was 10/16, with 67 accepted radio sends.
+The Core baseline was captured before this Node session's first admission;
+its counter deltas matched 40 persisted and 12 suppressed. All ten assignments
+matched, SD readback completed, and queue/storage/parse checks passed.
+These are ACK/aggregate-counter checks, not independent per-ID SD extraction.
+The capture exceeded 120 seconds but ambient traffic does not alone prove
+that a particular repeated MAC was admitted specifically because of expiry.
+
+This change alone
+does not qualify full-fleet v2 capacity, GPS/geofence recovery on hardware,
+durable ID reconciliation across Core reboot, role transitions, or field use.

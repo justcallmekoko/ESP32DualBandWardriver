@@ -1,3 +1,4 @@
+#include "BenchDiagnostics.h"
 #include "ui.h"
 #include "ChannelDwell.h"
 
@@ -26,7 +27,8 @@ void UI::begin() {
   mark_geofence_menu.name = "Mark Geofence Center?";
   nodes_menu.name = "Nodes MAC CH LAST";
 
-  this->buildSDFileMenu();
+  // Enumerate logs on entry to SD_FILES, not while the cluster waits for radio startup.
+  sd_file_menu.name = "Logs";
 
   action_menu.parentMenu = &sd_file_menu;
   mode_menu.parentMenu   = &sd_file_menu;
@@ -299,27 +301,22 @@ void UI::begin() {
     this->current_menu = mode_menu.parentMenu;
   });
   this->addNodes(&mode_menu, "Solo", ST77XX_WHITE, NULL, 0, [this]() {
-    wifi_ops.run_mode = SOLO_MODE;
+    const bool requested = wifi_ops.requestRole(SOLO_MODE);
     this->current_menu = mode_menu.parentMenu;
     display.clearScreen();
-    display.drawCenteredText("Mode set", true);
-    delay(2000);
+    display.drawCenteredText(requested ? "Mode requested" : "Mode busy", true);
   });
   this->addNodes(&mode_menu, "Core", ST77XX_WHITE, NULL, 0, [this]() {
-    wifi_ops.run_mode = CORE_MODE;
+    const bool requested = wifi_ops.requestRole(CORE_MODE);
     this->current_menu = mode_menu.parentMenu;
     display.clearScreen();
-    display.drawCenteredText("Mode set", true);
-    wifi_ops.startESPNow();
-    delay(2000);
+    display.drawCenteredText(requested ? "Mode requested" : "Mode busy", true);
   });
   this->addNodes(&mode_menu, "Node", ST77XX_WHITE, NULL, 0, [this]() {
-    wifi_ops.run_mode = NODE_MODE;
+    const bool requested = wifi_ops.requestRole(NODE_MODE);
     this->current_menu = mode_menu.parentMenu;
     display.clearScreen();
-    display.drawCenteredText("Mode set", true);
-    wifi_ops.startESPNow();
-    delay(2000);
+    display.drawCenteredText(requested ? "Mode requested" : "Mode busy", true);
   });
 
 
@@ -377,6 +374,8 @@ void UI::setDisplayMode(uint8_t new_mode) {
   }
   if (new_mode == SD_FILES)
     this->buildSDFileMenu();
+  else
+    sdMenuDirectory.close();
   if (new_mode != SD_FILES && new_mode != INCOGNITO)
     display.tft->fillScreen(ST77XX_BLACK);
 }
@@ -393,7 +392,7 @@ uint8_t UI::nextDisplayMode(uint8_t current, bool forward) const {
 }
 
 void UI::drawChannelPopularity(uint32_t currentTime, bool do_now) {
-  if (wifi_ops.run_mode != SOLO_MODE) {
+  if (wifi_ops.run_mode == NODE_MODE) {
     if ((currentTime - lastUpdateTime < UI_UPDATE_TIME) && (!do_now)) return;
     lastUpdateTime = currentTime;
     display.clearScreen();
@@ -404,18 +403,18 @@ void UI::drawChannelPopularity(uint32_t currentTime, bool do_now) {
     display.tft->setCursor(19, 24);
     display.tft->print("CHANNEL POPULARITY");
     display.tft->setTextColor(ST77XX_WHITE, ST77XX_BLACK);
-    String mode_label = wifi_ops.run_mode == CORE_MODE ? "CORE MODE" : "NODE MODE";
-    display.tft->setCursor((TFT_WIDTH - mode_label.length() * 6) / 2, 40);
-    display.tft->print(mode_label);
+    display.tft->setCursor((TFT_WIDTH - 9 * 6) / 2, 40);
+    display.tft->print("NODE MODE");
     display.tft->setTextColor(0x7BEF, ST77XX_BLACK);
     display.tft->setCursor(10, 56);
-    display.tft->print("Available in SOLO mode");
+    display.tft->print("See graph on the Core");
     return;
   }
 
-  const size_t channel_count = wifi_ops.getSoloChannelCount();
+  const size_t channel_count = wifi_ops.getGraphChannelCount();
   const uint8_t page_count =
     (channel_count + CHANNELS_PER_PAGE - 1) / CHANNELS_PER_PAGE;
+  if (popularity_page >= page_count) popularity_page = 0;
   bool page_changed = false;
   if ((currentTime - popularity_page_started_ms >= POPULARITY_PAGE_TIME_MS) &&
       page_count > 0) {
@@ -443,7 +442,7 @@ void UI::drawChannelPopularity(uint32_t currentTime, bool do_now) {
   display.tft->print(page_label);
   display.tft->drawFastHLine(0, 9, TFT_WIDTH, 0x4208);
 
-  const uint16_t peak = wifi_ops.getPeakSoloChannelPopularity();
+  const uint32_t peak = wifi_ops.getPeakChannelPopularity();
   const size_t first_channel = popularity_page * CHANNELS_PER_PAGE;
   const uint8_t slot_width = TFT_WIDTH / CHANNELS_PER_PAGE;
 
@@ -451,12 +450,18 @@ void UI::drawChannelPopularity(uint32_t currentTime, bool do_now) {
     const size_t index = first_channel + slot;
     if (index >= channel_count) break;
 
-    const uint8_t channel = wifi_ops.getSoloChannel(index);
-    const uint16_t popularity = wifi_ops.getSoloChannelPopularity(index);
+    const uint8_t channel = wifi_ops.getGraphChannel(index);
+    const uint32_t popularity = wifi_ops.getChannelPopularity(index);
     const uint8_t bar_height = calculatePopularityBarHeight(
       popularity, peak, POPULARITY_MAX_BAR_HEIGHT);
     const int16_t x = slot * slot_width + 4;
-    const uint16_t color = channel <= 14 ? ST77XX_CYAN : 0xF81F;
+    const bool sixGHz = wifi_ops.graphChannelIs6GHz(index);
+    const uint16_t color = sixGHz ? ST77XX_YELLOW : (channel <= 14 ? ST77XX_CYAN : 0xF81F);
+    if (sixGHz) {
+      display.tft->setTextColor(color, ST77XX_BLACK);
+      display.tft->setCursor(slot * slot_width + (slot_width - 12) / 2, 10);
+      display.tft->print("6G");
+    }
 
     if (bar_height > 0)
       display.tft->fillRect(x, POPULARITY_GRAPH_BOTTOM - bar_height,
@@ -707,7 +712,19 @@ void UI::updateStats(uint32_t currentTime, uint32_t wifiCount, uint32_t count2g4
   display.tft->println(String(wifi_ops.getTotalBLECount()) + "   ");
 }
 
+#ifdef C5_BENCH_MODE
+void UI::debugLogMenu(bool open) {
+  setDisplayMode(open ? SD_FILES : STATS_NEW);
+  if (open) {
+    current_menu = &sd_file_menu;
+    drawCurrentMenu();
+  }
+  Serial.printf("BENCH SD menu open=%u\n", open);
+}
+#endif
+
 void UI::setupSDFileList() {
+  sdMenuDirectory.close();
   sd_obj.sd_files->clear();
   delete sd_obj.sd_files;
   sd_obj.sd_files = new LinkedList<String>();
@@ -715,8 +732,11 @@ void UI::setupSDFileList() {
 }
 
 void UI::buildSDFileMenu() {
+  sdMenuDirectory.close();
   if (sd_obj.supported) {
-    this->setupSDFileList();
+    sdMenuStarted = millis();
+    sdMenuMaxStep = 0;
+    sdMenuFiles = 0;
 
     sd_file_menu.list->clear();
     delete sd_file_menu.list;
@@ -729,8 +749,8 @@ void UI::buildSDFileMenu() {
       this->setDisplayMode(STATS_NEW);
       if (buffer.getFileName() == "") {
         Logger::log(STD_MSG, "Active log file was deleted. Creating new one...");
-        wifi_ops.startLog(LOG_FILE_NAME);
-        Logger::log(STD_MSG, "New log file: " + buffer.getFileName());
+        if (wifi_ops.startLog(LOG_FILE_NAME))
+          Logger::log(STD_MSG, "New log file: " + buffer.getFileName());
       }
       this->hard_refresh = true;
     });
@@ -757,20 +777,42 @@ void UI::buildSDFileMenu() {
       this->nodes_menu_last_refresh_ms = millis();
     });
 
-    for (int i = 0; i < sd_obj.sd_files->size(); i++) {
-      File current_file = sd_obj.getFile("/" + sd_obj.sd_files->get(i));
-      if (sd_obj.sd_files->get(i).startsWith("wardrive_") || sd_obj.sd_files->get(i).startsWith("wigle-")) {
-        this->addNodes(&sd_file_menu, sd_obj.sd_files->get(i), ST77XX_WHITE, NULL, 0, [this, i]() {
-          sd_obj.selected_file_name = sd_obj.sd_files->get(i);
-          Logger::log(STD_MSG, sd_obj.sd_files->get(i) + " selected");
-          this->current_menu = &action_menu;
-        }, current_file.size());
-      }
-    }
+    sdMenuDirectory = sd_obj.getFile("/");
+    sd_file_menu.name = sdMenuDirectory ? "Logs (loading)" : "Logs unavailable";
 
-    Logger::log(STD_MSG, "Built SD file menu with " + (String)sd_obj.sd_files->size() + " files");
   } else {
     Logger::log(WARN_MSG, "SD Card not detected. Skipping menu creation...");
+  }
+}
+
+// Consume one directory entry per main-loop pass, using its size directly.
+// Reopening every path after a full directory walk made large menus block RX.
+void UI::serviceSDFileMenu() {
+  if (!sdMenuDirectory || stat_display_mode != SD_FILES || current_menu != &sd_file_menu) return;
+  const uint32_t started = millis();
+  File entry = sdMenuDirectory.openNextFile();
+  if (entry) {
+    const String name = entry.name();
+    if (!entry.isDirectory() && name.endsWith(".log") &&
+        (name.startsWith("wardrive_") || name.startsWith("wigle-"))) {
+      const uint32_t size = entry.size();
+      this->addNodes(&sd_file_menu, name, ST77XX_WHITE, NULL, 0, [this, name]() {
+        sd_obj.selected_file_name = name;
+        this->current_menu = &action_menu;
+      }, size);
+      ++sdMenuFiles;
+    }
+    entry.close();
+  } else {
+    sdMenuDirectory.close();
+    sd_file_menu.name = "Logs";
+    this->drawCurrentMenu();
+  }
+  const uint32_t elapsed = millis() - started;
+  if (elapsed > sdMenuMaxStep) sdMenuMaxStep = elapsed;
+  if (!sdMenuDirectory) {
+    Serial.printf("SD menu files=%u elapsed_ms=%lu max_step_ms=%lu\n", sdMenuFiles,
+      (unsigned long)(millis() - sdMenuStarted), (unsigned long)sdMenuMaxStep);
   }
 }
 
@@ -912,6 +954,10 @@ void UI::doHardRefresh() {
 }
 
 void UI::main(uint32_t currentTime) {
+#ifdef C5_BENCH_MODE
+  if (this->stat_display_mode == INCOGNITO) this->setDisplayMode(STATS_NEW);
+  struct BannerOnExit { ~BannerOnExit() { Bench::banner(); } } bannerOnExit;
+#endif
 
   // Handle dock departure display reset
   extern bool g_force_display_redraw;
@@ -925,6 +971,35 @@ void UI::main(uint32_t currentTime) {
   // Don't draw stats while docked — dock mode manages its own display
   if (wifi_ops.isDocked())
     return;
+
+  // Role changes can originate from the web/admin path as well as this menu.
+  // Keep the notification nonblocking and never reveal it in incognito mode.
+  if (this->stat_display_mode != INCOGNITO) {
+    if (this->incognito_counting) {
+      this->incognito_counting = false;
+      display.ctrlBacklight(true);
+    }
+    static const char* lastRoleStatus = "idle";
+    static uint32_t roleNoticeAt = 0;
+    static bool roleNoticeActive = false;
+    const char* roleStatus = wifi_ops.roleRequestStatus();
+    if (strcmp(lastRoleStatus, roleStatus) != 0) {
+      lastRoleStatus = roleStatus;
+      roleNoticeAt = currentTime;
+      roleNoticeActive = true;
+      display.clearScreen();
+      display.drawCenteredText(!strcmp(roleStatus, "applied") ? "Mode set" :
+        (!strcmp(roleStatus, "failed") ? "Mode failed" : "Mode pending"), true);
+    }
+    if (roleNoticeActive) {
+      if (uint32_t(currentTime - roleNoticeAt) < 2000) return;
+      roleNoticeActive = false;
+      this->last_stat_display_mode = 255;
+      this->lastUpdateTime = 0;
+      display.clearScreen();
+      if (this->stat_display_mode == SD_FILES) this->drawCurrentMenu();
+    }
+  }
 
   bool in_stats = (this->stat_display_mode != SD_FILES);
 
@@ -1062,6 +1137,7 @@ void UI::main(uint32_t currentTime) {
     #endif
 
   } else if (this->stat_display_mode == SD_FILES) {
+    this->serviceSDFileMenu();
     if (this->current_menu == &nodes_menu &&
         currentTime - this->nodes_menu_last_refresh_ms >= 1000) {
       this->nodes_menu_last_refresh_ms = currentTime;
@@ -1069,5 +1145,6 @@ void UI::main(uint32_t currentTime) {
       this->drawCurrentMenu();
     }
     this->handleMenuNavigation();
+
   }
 }
