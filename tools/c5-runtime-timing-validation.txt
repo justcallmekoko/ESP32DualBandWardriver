@@ -1,0 +1,46 @@
+C5 Core timing baseline --2026-11-23
+Source base124e5c0 plusRuntimeTiming patch; captures/core-timing-startup.
+BenchSHA655704e834ecfbffc69b3ab242caf85c405b0bbeafc8cead86892ddbca4fbafe,
+1873968bytes,staticRAM84360. Coreapp0-only write verified; SPIFFS andprotected
+lowflash identical before/after. Nodes unchanged. NormalbuildSHA
+e50ef2382cb82843c71d7c5753c26210f9d3e03cc5c3386a128efcb29bda3ef5,
+1873200bytes,staticRAM81032; compiled only,notflashed.
+
+RuntimeTiming is production-available, main-task-only fixed storage. Callback
+publishes atomic timestamp before release-publishing completion. Main observes
+it after acquire and records send-to-callback and callback-to-service separately.
+Metrics reset every10seconds andreport count,mean,max,>=10ms count. Timerduration
+uses32bitunsignedsubtraction; hosttest covers wrap,threshold and64bittotal.
+No serial writes or mutable metric buckets in callback.
+
+185sCore-only app-flash restart: all10 Nodes converge,zero lease expirations,
+all10 producers resume at140s. check_capture with expectedCoreboot1 andcheck_clean
+pass; completeSDreadback. Does NOT reproduce prior prolonged startupcongestion.
+Whole-captureweightedmeans(us):loop22122.4,UI17966.7,RX3421.6,
+radio_callback6017.1,callback_service22471.0. Maxcallbackservice317530us;
+maxRX310494us. Timing stagewindows saved in timing-analysis.json.
+UI::main callsBench::banner on everyreturn; banner repaints strip everyloop.
+This is a candidate source of measuredoverhead, not provenstartuprootcause.
+
+Limitations: nestedstagewindows(WiFi containsRX) cannotbe summed. Loop excludes
+periodictimingreport printing; callbackservice includes scheduling/report delay.
+One startup only; 39cumulativeCoreTXfull,17exhausted and88failed atlastsample,
+zeroCoreTXexpired. Not loss-free ambientdeliveryproof. Maintenance capture
+retains Node retry expirations accumulated before this flash; do not reset or
+hide that evidence. Finalnormalfleet/endurance/role/load/rebootgates remainopen.
+
+2026-11-23 banner redraw pacing comparison:
+OnlyBench::banner changed: maximum10redraws/second, initialdraw and bypassstate
+change immediate. Warning is restored within100ms after unrelatedscreenredraw;
+physicaldisplayappearance not independentlyinspected. Normalfirmware unaffected.
+BenchSHA9264ac0e715dcfa4c8be258ea7de7bc7cac6515425d94cb867b50ebb6d765ea8,
+size1874064,RAM84368. Coreapp0flashverified SPIFFS+lowflashunchanged.
+Capturebanner-paced-startup185s, samecommands ascore-timing-startup:all10converge,
+zero leaseexpirations,all10resume at140s,SDreadback/crash/serial/Corestoragechecks
+pass. check_runtime_timing.py validates bothcaptures andseparatespaused/resumed.
+Resumedweightedmean(us),before->after:loop22141.1->1096.0,UI18008.0->752.9,
+radio_callback5567.8->3079.4,callback_service20106.5->4157.8.
+Resumedmaxcallbackservice167260->174544us: worstcasedelay NOT improved.
+Sequentialambientworkloads differ; don'tattribute RFtimingchanges tobanner.
+Thisreducesbench-inducedprocessingoverhead, notproof ofintermittentstartupfix,
+loss-freedelivery,productionperformanceimprovement orfinalfieldreadiness.

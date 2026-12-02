@@ -35,8 +35,6 @@ class Display {
   private:
     SPIClass* _spi;
 
-    void drawMonochromeImage160x80(const uint8_t* imageData, int width, int height);
-
 };
 
 #endif

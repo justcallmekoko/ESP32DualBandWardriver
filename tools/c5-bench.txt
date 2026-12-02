@@ -1,0 +1,124 @@
+C5 CORE BENCH DIAGNOSTICS
+
+Build only with the explicit compiler flag -DC5_BENCH_MODE, in addition to
+-DC5_WARDRIVER. This flag is not enabled in any release workflow or source config.
+The normal build compiles out the bench console and runtime bypass.
+
+At boot, the diagnostic build bypasses the admin startup phase and geofence gate.
+It retains the saved operating role and encryption settings. The USB console
+prints the source baseline and application partition address. A yellow BENCH
+banner is drawn on the screen, including the current geofence override state.
+Incognito display mode is disabled in this diagnostic build.
+
+USB console, 115200 baud, newline-terminated commands:
+  bench status             Print cumulative counters, GPS, free heap, and log path
+  bench geofence enforce   Apply the saved geofence rules
+  bench geofence bypass    Bypass geofencing in RAM (also the boot default)
+  bench nodes              Print Core's existing assignment table
+  bench sd                 Read back a fixed-size snapshot of the current SD log
+  bench storage test       CORE: isolated SD failure/recovery test (eight cases)
+  bench records test       CORE: isolated admission, rollover and capacity probes
+  bench ack probe          Plaintext CORE: exercise ACK before peer registration
+  bench node wifi-only     Reboot a NODE into Wi-Fi scanning without BLE
+  bench node hold          Reboot a NODE to stay on the control channel
+  bench node scan          Reboot a NODE into normal Wi-Fi and BLE scanning
+  bench ble cycle          NODE scan mode only: check heap, stop BLE, restart BLE
+  bench assignment replay  Paired NODE: exercise same-version changes and invalid ranges
+
+Assignment replay feeds local test packets through the real receive handler,
+then restores the original assignment before the main loop resumes. It transmits
+no test packets. Use with stable Core topology. Status now prints the NODE's
+current assignment even when unchanged, allowing repeated Core restarts to be
+checked without relying on change-only logs. Replay is bench-only.
+
+Storage test uses a separate Buffer instance and uniquely named bench-storage_N.log
+files containing synthetic text, never wardrive records. Do not upload these test
+files as collection logs. It injects open failure, zero writes, short first-buffer
+writes and short second-buffer writes in both buffer orders. After each fault it
+appends a new marker, retries and compares the full file byte-for-byte. Expected
+result is 8/8. The injected failures contribute to global diagnostic SD counters;
+use a separate capture without the command to measure normal SD errors. The
+probe briefly occupies the main loop and is not a physical card-removal test.
+Validate its capture with tools/check_storage_probe.py CAPTURE [--expect 0].
+
+Records test uses separate Buffer instances and bench-roll/bench-capacity/
+bench-admission files, never actual wardrive records. It calls the production
+Core admission helper with synthetic MACs and explicit GPS eligibility, restoring
+the touched history entry/cursor before returning. It sends no RF test records.
+Expected admission result is 3/3; all rollover and capacity flags should be 1.
+The cases cover missing GPS, disabled and full buffering, retry and duplicate
+suppression, failed old-file save, failed new-file creation, exact capacity and
+oversize rejection. Validate with tools/check_records_probe.py CAPTURE. Its
+synthetic failures also contribute to global counters; exclude these test files
+from wardrive uploads and use a clean capture for production error counts.
+
+Core duplicate history and per-file counts now advance only after RAM admission.
+Buffer append/open calls return success. Rollover drains the old buffer before
+switching destinations, preserves it on failure and resets counts only on a
+successful new-log start. A failed rollover retries on a later accepted record.
+This does not change ACK semantics or add node retransmission. SOLO duplicate
+handling and callback synchronization remain separate work.
+
+ACK probe requires an existing plaintext node peer and recorded duplicate history.
+It briefly removes that peer, replays an already-seen BSSID through the actual
+Core receive handler, drains the ACK and restores the original peer. The duplicate
+is not appended to the SD log. Expected: queued=1 cleaned=1 restored=1 remaining=0.
+It deliberately transmits one receipt ACK to the selected node and increments
+receipt/duplicate/ACK counters; use a clean capture for production measurements.
+Early-record ACKs now create a temporary reply peer only when necessary and remove
+only that owned peer, matching the existing assignment-reply pattern. Existing
+peers/encryption modes and scanning-node allocation are preserved. Send-call
+success remains distinct from node receipt or durable storage.
+
+Saving now retains bytes not accepted by the filesystem and retries them in
+order on later loops. This protects temporary open/short-write failures while
+RAM remains available; it is not a power-loss or flush/durability guarantee.
+If both SD and serial output are enabled, serial mirrors only the SD-accepted
+prefix. Serial delivery remains best effort. The deployed Core uses SD only.
+
+The BLE cycle command deliberately exercises controller teardown. It is for
+diagnosis of the recorded heap-corruption failure, not normal mode switching.
+It prints heap integrity before teardown, after teardown and after restart;
+an unhealthy pre-check or unsuccessful teardown prevents further cycle steps.
+The command is compiled out of normal firmware.
+
+Node test modes use validated RTC memory, not saved settings. Restore with
+bench node scan. Mode switches reboot instead of tearing down BLE: live C5
+testing with Arduino 3.3.0 / NimBLE 2.3.8 detected heap corruption during
+controller teardown. The original corruption source remains unresolved.
+
+No command changes saved settings. Diagnostic settings writes and default-setting
+creation are disabled. SPIFFS mounting does not format on error. Startup halts
+if settings cannot be read or their sanity marker is unsupported. Automatic SD
+firmware update and automatic standby docking are disabled. Boot credential
+dumps are suppressed. Authentication settings are preserved.
+
+Counters are individually atomic, sampled while traffic continues. They identify
+Core text arrivals, rejection gates, append attempts, ACK queue results, assignment
+send-call results, buffer capacity drops, and SD write calls/returned byte counts.
+They do NOT assert that an assignment reached a node, an ACK means persistence,
+or all Buffer accesses are race-free. Core RX now copies into a bounded queue
+and processes packets in the main loop. ACK draining retains packets on driver
+backpressure. Current assignments are retried every five seconds of heartbeat
+traffic; successful queueing does not prove delivery or application on a node.
+Diagnostic TX completion counters report MAC delivery, not durable storage.
+Status also reports total/encrypted ESP-NOW peers. Plaintext node heartbeats
+restore missing peers after a Core restart; timed-out nodes retire their peers.
+Node records retain full MAC addresses for correct peer identity and cleanup.
+Per-record retransmission and persistence acknowledgments remain unresolved.
+
+The SD snapshot command reads at most 256 bytes per loop. It reports the bytes
+actually read and newline count, including CSV headers. Its snapshot excludes
+subsequent appends and does not prove per-record correspondence with node scans.
+SD readback and serial telemetry introduce measurement overhead.
+
+The command parser rejects whole oversized input lines and runs a framing,
+CRLF, overflow, and recovery self-test on diagnostic boot.
+
+Flash ONLY the application binary at the verified active app0 address 0x10000,
+bounded by its 0x1e0000 size. Do not flash a merged image or modify SPIFFS,
+partition table, bootloader, or OTA metadata. Preserve the original app backup.
+The workspace's flash_core_app.py additionally verifies Core identity, checks
+the live partition layout, and compares protected flash bytes before/after.
+
+This is an investigation build, not a release or a completed reliability fix.

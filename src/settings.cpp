@@ -1,50 +1,172 @@
 #include "settings.h"
+#include "SettingsCommit.h"
 
 String Settings::getSettingsString() {
   return this->json_settings_string;
 }
 
 bool Settings::begin() {
-  if(!SPIFFS.begin(FORMAT_SPIFFS_IF_FAILED)){
+  // A failed mount is not permission to erase the user's configuration.
+  if(!SPIFFS.begin(false)){
     Logger::log(WARN_MSG, "Settings SPIFFS Mount Failed");
     return false;
   }
 
-  File settingsFile;
+  return loadWithBackup(SPIFFS, WIFI_CONFIG);
+}
 
-  //SPIFFS.remove("/settings.json"); // NEED TO REMOVE THIS LINE
+bool Settings::loadWithBackup(fs::FS& fs, const char* path) {
+  if (loadFile(fs, path)) return true;
+  const String backup = String(path) + ".role.bak";
+  if (!loadFile(fs, backup.c_str())) return false;
+  Logger::log(WARN_MSG, "Loaded previous settings backup; filesystem left intact");
+  return true;
+}
 
-  if (SPIFFS.exists(WIFI_CONFIG)) {
-    settingsFile = SPIFFS.open(WIFI_CONFIG, FILE_READ);
-    
-    if (!settingsFile) {
-      settingsFile.close();
-      Logger::log(WARN_MSG, "Could not find settings file");
-      if (this->createDefaultSettings(SPIFFS))
-        return true;
-      else
-        return false;    
+bool Settings::saveRole(int mode) {
+#ifdef C5_BENCH_MODE
+  (void)mode;
+  return false; // Diagnostic role changes must never modify live SPIFFS.
+#else
+  return saveRoleTo(SPIFFS, WIFI_CONFIG, mode);
+#endif
+}
+
+bool Settings::saveRoleTo(fs::FS& fs, const char* path, int mode) {
+  if (mode != SOLO_MODE && mode != NODE_MODE && mode != CORE_MODE) return false;
+  // Do not replace a damaged primary file with a stale in-memory snapshot.
+  Settings disk;
+  if (!disk.loadFile(fs, path) || disk.json_settings_string != json_settings_string)
+    return false;
+  DynamicJsonDocument document(SETTINGS_JSON_SIZE);
+  if (deserializeJson(document, json_settings_string) || !document["Settings"].is<JsonArray>())
+    return false;
+  unsigned matches = 0;
+  for (JsonObject item : document["Settings"].as<JsonArray>()) {
+    if (item["name"] == "m") {
+      if (item["type"] != "Int" || !item["value"].is<int>()) return false;
+      item["value"] = mode;
+      ++matches;
     }
   }
-  else {
-    Logger::log(WARN_MSG, "Settings file does not exist");
-    if (this->createDefaultSettings(SPIFFS))
-      return true;
-    else
-      return false;
+  if (matches != 1 || document.overflowed()) return false;
+  String candidate;
+  const size_t length = measureJson(document);
+  if (!length || serializeJson(document, candidate) != length || candidate.length() != length)
+    return false;
+  if (candidate == json_settings_string) return true;
+  const char* mount = fs.mountpoint();
+  if (!mount || !*mount) return false;
+  const String live = String(mount) + path;
+  const String temporary = live + ".role.tmp";
+  const String backup = live + ".role.bak";
+  if (!SettingsStorage::commitRoleSettings(live.c_str(), temporary.c_str(), backup.c_str(),
+                                          candidate.c_str(), candidate.length())) return false;
+  json_settings_string = candidate;
+  return true;
+}
+
+bool Settings::loadFile(fs::FS& fs, const char* path) {
+  File settingsFile = fs.open(path, FILE_READ);
+  if (!settingsFile || settingsFile.isDirectory()) {
+    Logger::log(WARN_MSG, "Could not open settings; files left intact");
+    return false;
   }
 
   String json_string;
   DynamicJsonDocument jsonBuffer(SETTINGS_JSON_SIZE);
   DeserializationError error = deserializeJson(jsonBuffer, settingsFile);
-  serializeJson(jsonBuffer, json_string);
+  if (error) {
+    Logger::log(WARN_MSG, "Invalid settings JSON; files left intact");
+    return false;
+  }
+  if (!jsonBuffer["Settings"].is<JsonArray>()) return false;
+  bool supported = false;
+  for (JsonObject item : jsonBuffer["Settings"].as<JsonArray>()) {
+    if (item["name"] == SETTING_SANITY && item["type"] == "String") supported = true;
+  }
+  if (!supported || serializeJson(jsonBuffer, json_string) == 0) {
+    Logger::log(WARN_MSG, "Unsupported settings format; files left intact");
+    return false;
+  }
 
   this->json_settings_string = json_string;
   
   return true;
 }
 
+#ifdef C5_BENCH_MODE
+void Settings::debugStartupTest(fs::FS& fs) {
+  // Use a fresh directory on SD, never the live SPIFFS settings file.
+  unsigned index = 0;
+  String dir;
+  do { dir = "/bench-settings_" + String(index++); } while (fs.exists(dir));
+  if (!fs.mkdir(dir)) { Serial.println("BENCH settings fixture failed"); return; }
+  const char* fixtures[] = {
+    "{", "{}", "{\"Settings\":{}}", "{\"Settings\":[]}",
+    "{\"Settings\":[{\"name\":\"t_ssid\",\"type\":\"bool\",\"value\":false}]}",
+    "{\"Settings\":[{\"name\":\"t_ssid\",\"type\":\"String\",\"value\":\"fixture\"}]}"
+  };
+  Settings probe;
+  unsigned passed = 0;
+  for (unsigned i = 0; i < 7; ++i) {
+    String path = dir + "/case" + String(i) + ".json";
+    if (i < 6) {
+      File out = fs.open(path, FILE_WRITE);
+      if (!out || out.print(fixtures[i]) != strlen(fixtures[i])) {
+        Serial.println("BENCH settings fixture failed"); return;
+      }
+      out.close();
+    }
+    const String before = probe.getSettingsString();
+    const bool accepted = probe.loadFile(fs, path.c_str());
+    File in = fs.open(path, FILE_READ);
+    const bool unchanged = i < 6 ? (in && in.readString() == fixtures[i]) : !in;
+    const bool state = accepted ? probe.getSettingType(SETTING_SANITY) == "String"
+                                : probe.getSettingsString() == before;
+    const bool ok = accepted == (i == 5) && unchanged && state;
+    passed += ok;
+    Serial.printf("BENCH settings case=%u accepted=%u unchanged=%u state=%u pass=%u\n",
+                  i, accepted, unchanged, state, ok);
+  }
+  Serial.printf("BENCH settings result=%u/7\n", passed);
+  // Exercise the normal writer on a separate SD file, never live SPIFFS.
+  const String rolePath = dir + "/role.json";
+  const String original = String("{\"Settings\":[{\"name\":\"") + SETTING_SANITY +
+    "\",\"type\":\"String\",\"value\":\"preserve-me\"},{\"name\":\"m\",\"type\":\"Int\",\"value\":3}]}";
+  File roleFile = fs.open(rolePath, FILE_WRITE);
+  if (!roleFile || roleFile.print(original) != original.length()) {
+    Serial.println("BENCH settings role fixture failed"); return;
+  }
+  roleFile.close();
+  Settings role;
+  const bool committed = role.loadFile(fs, rolePath.c_str()) &&
+    role.saveRoleTo(fs, rolePath.c_str(), SOLO_MODE);
+  String expected = original;
+  expected.replace("\"value\":3", "\"value\":1");
+  const bool preserved = role.getSettingsString() == expected;
+  Settings primary;
+  const bool primaryWins = primary.loadWithBackup(fs, rolePath.c_str()) &&
+    primary.getSettingsString() == expected;
+  File damaged = fs.open(rolePath, FILE_WRITE);
+  const bool injected = damaged && damaged.print("{") == 1;
+  damaged.close();
+  Settings recovered;
+  const bool fallback = injected && recovered.loadWithBackup(fs, rolePath.c_str()) &&
+    recovered.getSettingsString() == original;
+  const bool refused = fallback && !recovered.saveRoleTo(fs, rolePath.c_str(), NODE_MODE);
+  File unchanged = fs.open(rolePath, FILE_READ);
+  const bool damageRetained = unchanged && unchanged.readString() == "{";
+  unchanged.close();
+  Serial.printf("BENCH settings role commit=%u primary=%u fallback=%u damaged_refused=%u preserved=%u bench_blocked=%u\n",
+    committed, primaryWins, fallback, refused && damageRetained, preserved, !role.saveRole(NODE_MODE));
+}
+#endif
+
 void Settings::wipeSPIFFS() {
+#ifdef C5_BENCH_MODE
+  return;
+#endif
   Logger::log(WARN_MSG, "[SPIFFS] Wiping filesystem...");
 
   File root = SPIFFS.open("/");
@@ -216,6 +338,10 @@ T Settings::saveSetting(String key, bool value) {}
 
 template<>
 bool Settings::saveSetting<bool>(String key, bool value) {
+#ifdef C5_BENCH_MODE
+  // Bench controls are RAM-only; never rewrite saved configuration.
+  return false;
+#endif
   DynamicJsonDocument json(SETTINGS_JSON_SIZE); // ArduinoJson v6
 
   if (deserializeJson(json, this->json_settings_string)) {
@@ -267,6 +393,10 @@ T Settings::saveSetting(String key, int value, bool is_int) {}
 
 template<>
 bool Settings::saveSetting<bool>(String key, int value, bool is_int) {
+#ifdef C5_BENCH_MODE
+  // Bench controls are RAM-only; never rewrite saved configuration.
+  return false;
+#endif
   DynamicJsonDocument json(SETTINGS_JSON_SIZE); // ArduinoJson v6
 
   if (deserializeJson(json, this->json_settings_string)) {
@@ -317,6 +447,10 @@ T Settings::saveSetting(String key, String value) {}
 
 template<>
 bool Settings::saveSetting<bool>(String key, String value) {
+#ifdef C5_BENCH_MODE
+  // Bench controls are RAM-only; never rewrite saved configuration.
+  return false;
+#endif
   DynamicJsonDocument json(SETTINGS_JSON_SIZE); // ArduinoJson v6
 
   if (deserializeJson(json, this->json_settings_string)) {
@@ -456,6 +590,10 @@ void Settings::printJsonSettings(String json_string) {
 }
 
 bool Settings::createDefaultSettings(fs::FS &fs, bool spec, uint8_t index, String typeStr, String name) {
+#ifdef C5_BENCH_MODE
+  // Bench controls are RAM-only; never rewrite saved configuration.
+  return false;
+#endif
   Logger::log(STD_MSG, "Creating default settings file: settings.json");
 
   if (!spec)

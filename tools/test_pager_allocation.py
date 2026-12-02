@@ -47,6 +47,11 @@ def main() -> None:
     assert "wifi_ops.getAssignableNodeCount()" in CPP
     assert "(node_table[slot].flags & NODE_FLAG_EXTERNAL_6G)) return false;" in CPP
     assert 'row += "6G EXT ";' in UI
+    discovery = CPP.split("if (msgType == MSG_CORE_REQUEST)", 1)[1].split("if (msgType == MSG_HEARTBEAT)", 1)[0]
+    assert "touchNode(info->src_addr, isNewNode, declaresExternal6G(msg))" in discovery
+    assert discovery.index("sendCoreReply") < discovery.index("NODE_FLAG_ACTIVE") < discovery.index("handleNodeTopologyChange")
+    heartbeat = CPP.split("if (msgType == MSG_HEARTBEAT)", 1)[1].split("if (msgType == MSG_TEXT)", 1)[0]
+    assert "touchNode(info->src_addr, isNewNode, true)" in heartbeat
 
 
 if __name__ == "__main__":

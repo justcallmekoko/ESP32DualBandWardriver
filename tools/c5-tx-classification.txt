@@ -1,0 +1,67 @@
+C5 TRANSMIT CLASSIFICATION - 2026-11-23 UTC
+
+Diagnostic-only frame classification now separates message types1..6 and an
+explicit unknown category0. It validates plaintext action-frame headers, OUI,
+vendor element length/version and ENOW magic before reading the application type.
+Protected, null, truncated, malformed or unsupported frames stay unknown. The
+Wi-Fi callback only performs bounded reads and atomic increments; main-loop
+status prints the snapshots. Existing aggregate counters are retained.
+Compile-time fixtures cover all six types, both frame versions, every truncated
+length, null data, protected frames, invalid IE length/magic/type. Three Python
+fixtures check complete snapshot parsing, reset separation and missing types.
+
+SDK basis: local IDF5.5.1 wifi_tx_info_t documents data at the MAC header and
+data_len excluding that header. General frame reference:
+https://docs.espressif.com/projects/esp-idf/en/v5.5.1/esp32c5/api-reference/network/esp_now.html
+That page warns it is not fully C5-updated; live measurements below establish the
+callback layout works on these plaintext boards, not universal SDK compatibility.
+
+Build/flash: SDK3.3.2, sketch1835210/staticRAM62080. Diagnostic image:
+build/tx-types.bin SHA256
+6ea8a1334a228d9b8e74eef587645552c40f0d4fa76b4b85cbe05a0b06f6c952
+Only Core COM17 and Node COM18 app0 were written. Both verified, with low flash
+and SPIFFS equal before/after. See inventory/tx-types-COM17 and COM18.
+All changes in this milestone are diagnostic-only; normal image was not rebuilt.
+
+Initial capture captures/tx-types-smoke (planned120s) is NOT a stability pass.
+Core USB serial disappeared at14:48:58.542557UTC with Windows error433. The
+CP210x adapter COM17 was absent afterward while all ten node adapters remained.
+No crash marker preceded the disappearance. Node ACK receptions afterward show
+Core radio activity continued, but do not establish why the USB adapter vanished.
+The user disconnected/reconnected the Core cable; COM17 returned at its original
+USB location1-10.4.3. The failed capture and error are retained as evidence.
+
+Classification evidence from the initial capture:
+- Every complete captured snapshot had unknown=0.
+- COM18 type4 counts increased20success/0fail to22success/2fail between
+  14:48:08.936741 and14:48:19.097637UTC, during the intentional Core restart
+  window, BEFORE the intentional COM18 reset at14:48:23.793003UTC.
+- After that Node reset, its final type4 counters were27success/0fail. Do not
+  hide the earlier two failures by reporting only the final boot segment.
+- Core's last pre-disconnect snapshot showed assignment(type5)45success/11fail
+  and record-ACK(type6)29success/9fail, with no unknown classifications.
+
+Reconnected capture captures/tx-types-reconnected (90s, no resets) passed the
+checked conditions: no detected crashes, serial errors or board boots; all ten
+nodes exactly match Core assignments and cover all40 indices once. The5123-byte
+SD snapshot (54lines including headers) read back completely. First/last Core
+uptime436847/516995ms; cumulative final counters130texts/130ACK queues,
+52append attempts,5123/5123SD bytes, zero RX/ACK queue/buffer/SD errors.
+During this capture's complete-counter interval:5texts,4append attempts,
+420SD bytes and zero new TX failures. Cumulative totals include earlier runtime.
+Final Core type5=874success/11fail; type6=120success/10fail; all other failures0.
+Final Node18 type4=34success/0fail since its prior reset. All captured snapshots
+again classified with no unknowns. This is a short check, not long-run proof.
+
+Next repair target: after the send API accepts a record, a later failed completion
+currently leaves its MAC cached. Make that observation eligible for a fresh scan
+after failure, protecting newer successful observations against stale callbacks.
+Use bounded callback-to-main communication; do not mutate shared history or log
+from the Wi-Fi task. Preserve receipt-ACK/Pager compatibility and current geofence
+behavior. Avoid retaining old observations across long outages and assigning
+them the Core's later GPS position. Packet-level/durable delivery remains open.
+
+Current hardware: Core+COM18 diagnostic image above; other nine nodes remain
+assignment diagnostic65931c50.... Core connected and collecting with explicit
+bench admin/geofence bypass. No build, flash or capture remains running.
+No field-readiness or production-release claim. Full goal remains active.

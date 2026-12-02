@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "ChannelDwell.h"
+#include "CoreChannelPopularity.h"
 #include "WigleFormat.h"
 #include "CoreBinding.h"
 
@@ -33,6 +34,28 @@ int main() {
   assert(calculatePopularityBarHeight(20, 10, 48) == 48);
   assert(calculatePopularityBarHeight(5, 0, 48) == 0);
   assert(calculatePopularityBarHeight(5, 10, 0) == 0);
+
+  assert(calculatePopularityBarHeight(UINT32_MAX, UINT32_MAX, 48) == 48);
+  CoreChannelPopularity core;
+  const uint8_t channels[] = {1, 6, 11, 36};
+  core.reset(channels, sizeof(channels));
+  core.observe(1, true);
+  core.observe(6, false);
+  core.observe(6, false);
+  core.observe(65537, false); // An invalid legacy report must not wrap to channel 1.
+  core.observe(2, true);  // Invalid 6 GHz channel.
+  core.observe(104, false); // Insert a reported channel outside the initial list.
+  assert(core.size() == 6 && core.channel(4) == 104 && core.hits(4) == 1);
+  assert(core.channel(5) == 1 && core.sixGHz(5) && core.hits(5) == 1);
+  assert(core.channel(0) == 1 && !core.sixGHz(0) && core.hits(0) == 0);
+  assert(core.channel(1) == 6 && core.hits(1) == 2);
+  for (uint16_t ch = 1; ch <= 255; ++ch) {
+    core.observe(ch, false);
+    core.observe(ch, true);
+  }
+  assert(core.size() == 219 && core.channel(218) == 233 && core.sixGHz(218));
+  core.reset(channels, sizeof(channels));
+  assert(core.size() == 4 && core.hits(1) == 0);
 
   size_t columns = 1;
   for (const char* cursor = WIGLE_CSV_COLUMNS; *cursor; ++cursor)

@@ -59,15 +59,15 @@ uint8_t selectSoloBonusChannels(const uint16_t* yields_per_second,
   return selected_count;
 }
 
-uint8_t calculatePopularityBarHeight(uint16_t channel_popularity,
-                                     uint16_t peak_popularity,
+uint8_t calculatePopularityBarHeight(uint32_t channel_popularity,
+                                     uint32_t peak_popularity,
                                      uint8_t maximum_height) {
   if ((channel_popularity == 0) || (peak_popularity == 0) ||
       (maximum_height == 0))
     return 0;
 
-  const uint32_t scaled =
-    (static_cast<uint32_t>(channel_popularity) * maximum_height) /
+  const uint64_t scaled =
+    (static_cast<uint64_t>(channel_popularity) * maximum_height) /
     peak_popularity;
   if (scaled == 0)
     return 1;

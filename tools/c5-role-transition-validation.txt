@@ -1,0 +1,57 @@
+Role transaction development checkpoint
+
+transitionRole(target) is RAM-only and currently reachable through diagnostic
+bench role solo/core/node commands. UI/web/startup integration and checked saved
+role persistence remain outstanding. Do not claim those paths fixed yet.
+
+Validates role/admin state, checks idempotent current radio state, stops BLE and
+Wi-Fi scanning, stops ESP-NOW callbacks, refuses queued old-role packets/legacy
+ACKs or retained Node observations, checks log flush, preserves delivery ledger
+and TX accounting, initializes target radio/BLE, restores previous role on failure.
+If rollback cannot restore the radio, scanning remains blocked and failure is
+reported. It does not erase queues to make a transition pass. A busy refusal can
+be retried after the previous role processes its pending work.
+
+Native runtime harness executes the actual method body with controlled failures.
+PASS invalid/admin rejection, idempotence, Solo/Core/Node round trips, three pending
+queue cases, flush failure, BLE stop failure, Wi-Fi scan stop failure, target radio
+failure, target BLE failure, failed rollback and Core channel repair. This does
+not prove the hardware driver callback lifecycle or successful fleet reconnection.
+Bench controls must never save settings; normal saved-mode plumbing is later work.
+
+Storage prerequisite hardware: captures/checked-lifecycle-storage at source73f305f
+passed all8 storage fault/readback cases and sync/truncation checks. Exact newline:
+BENCH storage flush fault_rejected=1 retry_complete=1 empty_complete=1
+Combined no-lease-expiry check FAILED: all10 Nodes' leases expired during the
+synchronous diagnostic probe (~37s main-task occupation). All10 later resumed and
+fleet convergence/readback checker passed. Retain this failure; do not present
+as clean collection evidence. The fixture creates8 indexed files using repeated
+exists checks (indices64..71 in this run); its blocking cost needs investigation
+before using the synchronous probe as a liveness test. No claim that production
+flush alone took37s, and no claim of power-loss durability from software faults.
+
+First hardware role canary (captures/role-transaction-canary) FAILED at5c11976:
+Solo entry refused, first return from Node to Core refused, later Core retry
+succeeded. Four Nodes had lease expiry during extended Core absence. Final Core
+restored and all10 resumed; convergence/readback/clean counter checks passed.
+These recovery checks do not override the failed role result.
+
+Follow-up drains the bounded callback queue under the old role after callbacks
+stop, and applies already-received Node ACKs without transmitting. It retains
+busy refusal if legacy ACK capacity blocks processing, Node observations remain,
+or a flush fails. Host test now exercises all64 queued receive entries and still
+checks blocked queue preservation. The mock FreeRTOS count was corrected to
+unsigned to match the real API; compiler warnings remain errors. Actualroleenum
+values in the harness now match configs.h (Solo1/Node2/Core3).
+Hardware requalification is required; no successful role-matrix claim yet.
+
+Revised hardware canary PASS atbaa02ca:
+captures/role-drain-canary, strictcheck_role_canary.py. Exactfivecommands allready1,
+transitionsCore3->Solo1->Core3 andCore3->Node2->Core3, finalsameCoreidempotence
+(noextraROLEtransitionline). All10resumed/converged, noleaseexpiry, no checked
+queue/storage/parse/I2Cerrors, SDprefixreadbackcomplete. Corefinalmode3.
+Image15c318589c5556ec87e8d725571ff9010f26dc17d5e9dea4cbf5927b471974cd,
+size1878976/staticRAM84384, app-onlyverifiedinventory/role-drain-core withSPIFFS/
+lowflashunchanged. This isonecanaryroundtrip, not100cycle/profilequalification,
+notnumberedrecordreconciliation, andnotUI/web/startup/persistenceintegration.
+The firstfailedcanaryandstoragefixturelivenessfailure remainretained.

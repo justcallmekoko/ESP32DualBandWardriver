@@ -3,6 +3,7 @@
 #define WiFiOps_h
 
 #include "configs.h"
+#include "ClusterControl.h"
 #include "utils.h"
 #include "settings.h"
 #include "GpsInterface.h"
@@ -22,7 +23,7 @@
 #include "esp_wifi_types.h"
 #include "mbedtls/sha256.h"
 
-#include <NimBLEDevice.h> // 2.3.8 fixes ESP32-C5/C6 controller deinit corruption
+#include <NimBLEDevice.h>
 
 extern GpsInterface gps;
 extern SDInterface sd_obj;
@@ -57,9 +58,8 @@ struct GeofenceEntry {
 #define ADMIN_WAIT_MS 300
 #define DEBUG_OUTPUT_DELAY 30000
 
-#define NODE_FLAG_ACTIVE       0x01
+#include "NodeMembership.h"
 #define NODE_FLAG_ENCRYPTED    0x02
-#define NODE_FLAG_ADMIN_DIRTY  0x04
 #define NODE_FLAG_EXTERNAL_6G  0x08
 
 #define NODE_CAPABILITY_EXTERNAL_6G "C5P1;ROLE=EXTERNAL;BANDS=6"
@@ -92,12 +92,16 @@ struct WardriveRecord {
 };
 
 struct NodeRecord {
+  ClusterControl::Capability control;
+  ClusterControl::Retry assignmentRetry;
+  uint8_t mac[6];
   uint16_t mac_suffix;
   uint32_t last_seen_ms;
   uint8_t assigned_index;
   uint8_t start_channel_idx;
   uint8_t end_channel_idx;
   uint8_t last_admin_version_sent;
+  uint32_t last_admin_queued_ms;
   uint8_t flags;
 };
 
@@ -112,8 +116,21 @@ struct NodeStatus {
 class WiFiOps
 {
   private:
-    NimBLEScan* pBLEScan;
+    void servicePendingDeliveryReplies(uint32_t now);
+    NimBLEScan* pBLEScan = nullptr;
     bool ble_initialized = false;
+    bool roleTransitionFailed = false;
+    bool startupComplete = false, startupStaggered = false;
+    bool collectionLogStarted = false;
+    bool roleUsesBle(int role) const;
+    enum class RoleRequestState { Idle, Pending, Applied, Failed };
+    RoleRequestState roleRequestState = RoleRequestState::Idle;
+    int roleRequestTarget = SOLO_MODE, roleRequestPrevious = SOLO_MODE;
+    uint8_t roleRequestPreviousScan = WIFI_STANDBY;
+    bool roleRequestPersist = false, roleRequestRestoring = false;
+    bool roleRequestAttempted = false;
+    uint32_t roleRequestStartedAt = 0, roleRequestLastAt = 0;
+    void serviceRoleRequest();
 
     wifi_country_t country = {
       .cc = "PH",
@@ -138,7 +155,11 @@ class WiFiOps
 
     uint8_t current_scan_mode;
     uint32_t init_time;
-    struct mac_addr mac_history[mac_history_len];
+    bool initialLogPending = false;
+    uint32_t lastInitialLogAttempt = 0;
+#ifdef C5_BENCH_MODE
+    bool nodeSendTestPending = false;
+#endif
 
     uint32_t current_net_count = 0;
     uint32_t current_2g4_count = 0;
@@ -161,7 +182,7 @@ class WiFiOps
     int allocateNodeSlot(const uint8_t* mac);
     bool removeStaleNodes();
     void recalculateChannelAssignments();
-    int touchNode(const uint8_t* mac, bool& isNewNode);
+    int touchNode(const uint8_t* mac, bool& isNewNode, bool joined);
     uint8_t getNodeStartChannel(uint8_t slot);
     uint8_t getNodeEndChannel(uint8_t slot);
     uint8_t getActiveNodeCount();
@@ -169,7 +190,6 @@ class WiFiOps
     void showCountdown();
     int runWardrive(uint32_t currentTime);
     void scanBLE();
-    bool mac_cmp(struct mac_addr addr1, struct mac_addr addr2);
     void clearMacHistory();
     String security_int_to_string(int security_type);
     uint16_t processWardrive(uint16_t networks);
@@ -207,6 +227,15 @@ class WiFiOps
     void departDock();
 
   public:
+#ifdef C5_BENCH_MODE
+    void debugBenchNodeTable() { debugPrintNodeTable(); }
+    enum class BenchBlePolicy { Elected, All, Off };
+    void debugSetBlePolicy(BenchBlePolicy policy);
+    void debugBenchAssignment();
+    void debugEarlyAck();
+    void debugCoreTxFault(bool dropCallback);
+    void debugBenchReplayAssignment();
+#endif
     #ifdef CORE
       int run_mode = CORE_MODE;
     #elif defined(NODE)
@@ -245,11 +274,16 @@ class WiFiOps
     String dock_ip = ""; // IP address shown on TFT while docked
 
     bool begin(bool skip_admin = false);
+    bool finishStartup();
     void main(uint32_t currentTime, bool in_sd_files = false);
-    void startLog(String file_name);
-    void initBLE();
+    bool startLog(String file_name);
+    bool admitCoreRecord(Buffer& target, unsigned char* mac, String line, bool hasFix, bool ble = false);
+#ifdef C5_BENCH_MODE
+    void debugAdmissionTest(fs::FS& storage);
+#endif
+    bool initBLE();
     void initWiFi(bool set_country = false);
-    void deinitBLE();
+    bool deinitBLE();
     void deinitWiFi();
     bool tryConnectToWiFi(unsigned long timeoutMs = STATION_CONNECT_TIMEOUT);
     //bool backendUpload(String filePath, uint8_t upload_type = WIGLE_UPLOAD);
@@ -284,18 +318,40 @@ class WiFiOps
     uint32_t getCurrent5gCount();
     uint32_t getCurrent6gCount();
     uint32_t getCurrentBLECount();
-    size_t getSoloChannelCount();
-    uint8_t getSoloChannel(size_t index);
-    uint16_t getSoloChannelPopularity(size_t index);
-    uint16_t getPeakSoloChannelPopularity();
-    bool seen_mac(unsigned char* mac);
-    void save_mac(unsigned char* mac);
-    void startESPNow();
+    size_t getGraphChannelCount();
+    uint8_t getGraphChannel(size_t index);
+    bool graphChannelIs6GHz(size_t index);
+    uint32_t getChannelPopularity(size_t index);
+    uint32_t getPeakChannelPopularity();
+    bool seen_mac(unsigned char* mac, bool ble = false);
+    void save_mac(unsigned char* mac, bool ble = false);
+    bool startESPNow();
+    bool stopCollectionTransport();
+    bool resumeCollectionRadio();
+    bool transitionRole(int target); // RAM-only; persistence belongs after success.
+    bool requestRole(int target, bool persist = true);
+    const char* roleRequestStatus() const;
     bool getHasCore();
     bool getSecureReady();
     bool getNodeReady();
-    bool sendEncryptedStringToCore(const String& s);
-    bool sendBroadcastStringPlain(const String& s);
+    bool sendEncryptedStringToCore(const String& s, uint32_t counter = 0);
+    bool sendBroadcastStringPlain(const String& s, uint32_t counter = 0);
+    bool sendNodeObservation(unsigned char* mac, const String& line);
+    bool seenNodeObservation(unsigned char* mac, bool ble);
+    void processDeliveryObservation(const uint8_t* source, const uint8_t* data, size_t length);
+    void serviceCoreDelivery();
+    void serviceCoreRepliesDuringWrite();
+    void serviceNodeDelivery(bool rendezvous = false);
+    bool sendDeliveryAck(const uint8_t* destination, uint64_t session, uint32_t sequence, uint8_t status);
+    void drainNodeTxFailures();
+#ifdef C5_BENCH_MODE
+    void debugNodeSendFailure();
+    void debugPauseDelivery(bool paused);
+    void debugNumberedDelivery(unsigned count);
+    void debugDropPersistenceAck();
+    void debugNodeCompletionFailure();
+    void requestNodeSendFailure() { nodeSendTestPending = true; }
+#endif
     bool parseWardriveLine(const enow_text_msg_t& msg, WardriveRecord& out);
     int getAuthType(const wifi_promiscuous_pkt_t *ppkt);
 
@@ -311,6 +367,9 @@ class WiFiOps
     static bool sendAdminToNodeSlot(uint8_t slot, const uint8_t* dest_mac);
     static void sendHeartbeat();
     static void OnDataRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len);
+    static void processReceivedData(const esp_now_recv_info_t* info, const uint8_t* data, int len);
+    void drainClusterReceives();
+    void serviceNodeControl(bool rendezvous = false);
     static void derive_key_16(const String& s, uint8_t out16[16]);
     static void computeKeysFromEnowKey();
     static uint16_t macToSuffix(const uint8_t* mac);

@@ -1,0 +1,64 @@
+C5 NODE SEND ACCEPTANCE - 2026-11-23 UTC
+
+Both Node observation paths previously remembered a BSSID before checking the
+send result. Failed immediate admission to ESP-NOW could suppress later scans.
+Both now call sendNodeObservation; only a successful send-function result adds
+the MAC to duplicate history. SOLO behavior is unchanged. This is driver send
+acceptance, not an over-the-air, Core admission or SD-durability guarantee.
+
+Controlled probe runs at the Node control-channel window after scan completion.
+It substitutes false/true transport returns only for a selected unused synthetic
+MAC, never sends the fixture over RF, and restores its cache slot and cursor.
+The same production helper serves actual Wi-Fi and BLE observations.
+Command: bench node send-failure; schedule it on a NODE with a functioning Core.
+All hooks are excluded from normal firmware. This is an injected return-result
+test, not an induced SDK allocation failure or a measurement of actual RF loss.
+
+COM18 baseline (captures/node-send-baseline, 95s): all three probes produced
+rejected=1 retryable=0 accepted=0 duplicate=1 calls=1 restored=1. The initial
+failed send had already cached the MAC, preventing the later successful attempt.
+COM18 repair (captures/node-send-recovery, 95s): all three produced
+rejected=1 retryable=1 accepted=1 duplicate=1 calls=2 restored=1. The subsequent
+accepted send is cached and a duplicate does not invoke transport again.
+Both captures converge all ten nodes exactly to Core assignments, with complete
+40-index coverage, no detected crashes or serial errors. Recovery has no node
+boots. Core stayed on normal firmware; its Home geofence remains enforced.
+
+Builds: Arduino ESP32 SDK3.3.2. Diagnostic sketch1834760/staticRAM62016;
+normal1841620/61440. Normal image built, not flashed in this milestone.
+Baseline build/node-send-baseline.bin:
+2528fd1ad03adc478a479fa4cb8f15dbea16d8fb15a7898d9cb199d47bdd2399
+Repaired build/node-send-recovery.bin:
+9d821dea611fd3c885b2642d62617c9f6ac462e9a689b6a4f9c7ff489fe314a5
+Normal build/node-send-recovery-normal.bin:
+e5fd2fdcebd1da63a76c4e9e812ba8ac02d8edf5bb8ed8fbf04b692fecdffe6d
+COM18 app0 only was flashed with backup, identity/partition/image guards and
+protected-region comparisons. SPIFFS unchanged before/after both flashes:
+d56e813cf75bea49fd71f0716277ce102972d35c25967b8736c31f1d9a2bed89
+Evidence: inventory/node-send-{baseline,recovery}-flash/verification.json.
+Core and the other nine nodes were not flashed in this milestone.
+
+Additional delivery investigation (not a passed delivery gate):
+The new correlate_records.py matches each Node's exact logged payload and source
+to an unused Core RX line within -0.5..5s. It excludes the first 60s after Core
+boot and last5s, and exposes uncertainty due to missing packet sequence IDs and
+redacted/nonmatching log lines. Three fixtures verify source/content/time bounds
+and prohibit using one receipt twice.
+Historical captures/extended-early-ack: 107 observations,105 matching Core lines.
+The unmatched COM20/COM23 observations were Wi-Fi payloads of52/53bytes (not
+oversized), absent from every Core RX line. No immediate send FAIL was logged
+within5s. Their surrounding TX failure counters increased7->8 and11->12.
+Historical captures/extended-records-baseline:113 observations,111 matching lines.
+These are supported delivery/logging gaps, not sequence-number proof of where
+loss occurred. Correlation does not prove a particular callback failed that text
+packet; current send counters aggregate message types. The repair above does
+not address post-acceptance TX failure, and these earlier captures predate it.
+
+Next: attribute completion failures by message type and address the remaining
+gap, including control-channel residence/receipt handling. The installed SDK
+exposes TX frame data, allowing diagnostic attribution without callback-order
+guessing; see parent TX-ATTRIBUTION-NOTES.txt. No claim of lossless delivery,
+durable ACKs, full-fleet deployment or field readiness is made.
+Current hardware: COM18 repaired diagnostic; Core settings-safe normal image
+479af636... in collection mode with Home geofence; other nine nodes assignment
+diagnostic65931c50.... No processes remain running.

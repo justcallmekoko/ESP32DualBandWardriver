@@ -1,0 +1,38 @@
+Core startup receiver readiness — 2026-11-23
+
+Baseline: candidate-cable-core-outage-1, all nodes on completion-recovery build.
+After Core reset, its first telemetry sample showed97offered/8processed and
+32queue-full drops. The queue-full count stayed32 afterward. ESP-NOW reception
+started inside WiFiOps::begin before blocking GPS and UI initialization finished.
+
+Repair: defer Core collection Wi-Fi/BLE/ESP-NOW startup until those operations
+are complete. Node early rendezvous and SOLO initialization order are preserved.
+Queue capacity remains64. Refresh GPS state before starting Core radios so a
+fix already available in the UART/parser is visible to first-record admission.
+An absent GPS fix still prevents record admission; no stale-position replay or
+durable-ACK protocol was introduced.
+
+Ordering-only hardware proof: captures/startup-ready-core-outage-1. Final boot
+951RXoffered/951processed,263TEXT,60append attempts,6260SDbytes requested/written,
+zeroRX/ACKqueue-full, no storage/parse errors. SD6074-byte snapshot complete.
+All ten assignments exact; no crashes/serial errors. Three startup I2C probe
+errors, no runtime I2C errors. Seven pre-first-loop no-GPS rejections motivated
+the additional pre-receiver gps.main() refresh. First pre-reset segment had
+sparse reception; only the controlled final boot is the stated proof.
+
+Current refined diagnostic SHA256:
+32d93fc83698a8acc324a4e2d6e239a4a45b18a321472a5b272cc42f154bcff0
+Normal SHA256:
+baa6a845fe11f204f7b26428e61c3f1c37fcc738f2bf7a5ac4b19f12efba9edc
+Both SDK3.3.2builds compile. Diagnostic sketch1837722/staticRAM64912;
+normal sketch1843160/staticRAM62248. Named binaries and matching ELFs preserved.
+Core app-only flash verified: inventory/core-startup-gps-ready/verification.json.
+PhysicalCOM4, logicalCOM17, original Core identity verified. SPIFFS equals original
+fd8f12457ae66d051d8684bcc5445d9fa95625aa0b691818b2df719aa2879569.
+
+Refined hardware qualification started2026-11-23T16:05:29Z via
+qualify_startup_candidate.py. No pass claim yet. Source startup/receive-queue
+guards pass. All ten Node images remain completion-recovery c051292e...;
+the startup change alters Core behavior only. Final normal fleet will use one
+source revision. Full regression/outages/two-hour soak and normal validation
+remain required. No field-readiness or production-release claim.
