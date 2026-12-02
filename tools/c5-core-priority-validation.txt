@@ -1,0 +1,77 @@
+Core transmit scheduling candidate, 2026-11-24 UTC
+
+The two-record Node window eliminated RX overflow in the eight-injector repeat,
+but COM19 and COM22 lost assignment leases. All 96 fixture records eventually
+persisted once; completion took 33.108 seconds. This remains an overall failure.
+
+Native counterexample: after a data ACK fails and waits through its 50 ms retry
+backoff, the FIFO dispatcher cannot send a ready assignment to another Node.
+test_core_tx_priority.cpp failed this assertion before the scheduler change.
+
+Candidate: select ready control traffic ahead of data, bypass unrelated retry
+backoffs, preserve per-Node control order and pairing replies before subsequent
+traffic, and give ready data a turn after four control completions. Never
+reorder or expire an in-flight frame before its completion/transport teardown.
+Remove expired pending slots even when an earlier assignment was refreshed by
+coalescing. Coalescing also respects a newly queued pairing reply as a barrier;
+a second failing counterexample caught the old assignment being replaced ahead
+of that reply. Queue capacity and radio retry/age limits are unchanged.
+
+Native priority and existing queue tests pass with C++11 and all warnings as
+errors. They cover the two counterexamples, active ownership, retained retries,
+pairing/encryption metadata, unrelated ready data, control/data fairness,
+non-head expiry, circular storage reuse, API rejection, teardown and wraparound.
+The old FIFO-order assertion was updated to expect the ready assignment first;
+its callback/expiry checks remain. Its unrelated pairing reply now uses another
+destination so coalescing is tested independently from the new pairing barrier.
+
+Bench build: application 1,876,288 bytes; static RAM 84,384 bytes.
+SHA256 19206c236b57bdc6f962b414094f259fb3b4be184f6db2aa1e6e922d4282afc3
+Source archive: build/core-priority-source in the parent workspace.
+Hardware comparison is pending. These tests establish scheduling behavior,
+not that the candidate resolves every assignment lease failure.
+
+Hardware update, 2026-11-24 UTC:
+Core app0 flash verified; SPIFFS and protected low flash unchanged. Nodes kept
+the two-record-window image. Startup70s passed fleet/convergence/SD/clean
+checks with GPS valid. Core restart elected COM23 as BLE owner, inside the
+eight injectors (previous run's COM30 was outside); this is a comparison
+limitation, not an identical RF/assignment workload.
+
+core-priority-fixture-8-node215s PASSES the unmodified overall checker. All96
+admitted fixture records have persisted terminal ACKs and exactly96 independent
+SD rows; zero duplicates, RX overflow or assignment lease expirations. All ten
+ambient producers resumed. Batch completion11.559s with199 accepted radio
+sends, versus33.108s/295 sends in the previous two-record-window run.
+Core TX queue backpressure and radio failures still occur and remain counted;
+this does not prove the normal ten-Node high-water/throughput gates or endurance.
+The full ten-injector test is now running; no broader completion claim.
+
+The subsequent core-priority-fixture-10-node215s also PASSES the unmodified
+overall checker. All120 accepted observations have persisted terminal ACKs and
+exactly120 independently streamed SD rows, zero duplicates, RX overflow or
+lease expirations. All ten ambient producers resumed. Last ACK arrived15.641s
+after batch admission;270 accepted radio sends. BLE ownerCOM23 participated.
+These are synchronized numbered batches with all ten radios connected, not
+the complete physical-profile/BLE A-B/endurance qualification. Core TX admission
+backpressure remains counted; no claim of all queues staying below capacity.
+The updated-build lost-persistence-ACK regression is running next.
+
+Current-build recovery regressions, 2026-11-24 UTC:
+core-priority-ack-loss205s passed independent twelve-record SD reconciliation
+and the controlled ACK-loss checker. Core suppressed one persisted ACK for
+Node session aedecb941b75009e, sequence77; the Node retried and received
+DuplicatePersisted2.069380s later. Exactly12 fixture rows, no duplicates,
+no lease expirations, all ten producers resumed. Same Core boot only.
+
+core-priority-radio-faults250s passed check_core_tx_recovery.py: exactly one
+API rejection, one dropped radio completion, transport recovery2.120780s
+after the dropped callback. Fleet convergence and SD progress continued;
+no RX/ACK queue overflow, storage/parse errors, reset or lease expiration.
+Send and queue-job conservation equations hold for every sampled frame.
+Cumulative baseline/final counters are preserved: API rejected0->1,
+interrupted0->1, failed402->424, expired0->2, exhausted78->83, full192->198.
+Final depth/pending/stalled are zero. Recovery is successful; those expired
+and exhausted transmit jobs remain reported and are not relabeled as success.
+This test does not prove every observation's persistence or Core-reboot
+idempotence. No normal-firmware or endurance qualification is implied.

@@ -1,0 +1,94 @@
+Numbered delivery fixture checkpoint, 2026-11-23
+
+Bench-only commands:
+  bench delivery fixture:12 attempts; bench delivery burst:32 attempts.
+Require an assigned v2 Node, paused ambient producer and empty delivery queue.
+Use actual Node boot session/record sequence and existing retry queue/radio/Core
+parser/dedupe/checked SD path. Fixtures bypass ambient Node observation history
+and pause gating only. Each synthetic Wi-Fi observation has a unique local MAC
+and C5TEST-run-index SSID. No SPIFFS/settings writes. Native tests cover format,
+wire/parser compatibility, bounded SD-line filtering and16-of32queue saturation.
+
+bench sd fixtures incrementally reads the active SD log in256-byte chunks and
+emits only fixture CSV lines. Host check_numbered_fixture.py in the parent
+workspace joins fixture admission(session,sequence,index), terminal ACK and
+independent SD row(MAC,SSID,auth,channel,frequency,RSSI,type), asserting exact
+counts and no duplicate rows. Reader does not scan previous/rolled logs.
+
+Hardware imagebef67b547e6da9caede9bc281d07d2eb3686f6b8f71422688bea3ddc02aa0838
+flashed app0-only toCore(COM4/logicalCOM17) andCOM20. Per-board backup/verification
+in inventory/numbered-fixture-core andnumbered-fixture-node-COM20 confirms
+SPIFFS and protected low flash unchanged. Existing logs retained.
+
+Captures in parent workspace:
+- fixture-maintenance-drain: all ten ambient producers paused and queues empty
+  before Core maintenance. Other Nodes remain on prior control firmware.
+- numbered-fixture-baseline:run295f8966,12admitted,12explicitGPS-rejected terminal
+  ACKs,zeroSDrows. Core had no GPS fix at injection, acquired one afterward.
+  This validates rejection, not persistence.
+- numbered-fixture-persist:run9761e1f0,12admitted,12persisted terminal ACKs,
+  exactly12independently-read SDrows,zero duplicates/full/retry expiry.
+- numbered-fixture-burst:run7bedf54b,32attempted,16admitted/16queue-full,
+  exactly16persisted terminal ACKs and16SDrows. Nonadmitted IDs have no terminal
+  ACK or SDrow; no duplicate rows. This is one Node's bounded admission test,
+  not whole-fleet/Core-ledger saturation qualification.
+All three captures passed fleet convergence, crash/serial, Core RX/storage/parse
+checks and complete SD readback. Node rejection/full counters intentionally
+retain these outcomes. Natural retries occurred; controlled lost-ACK and reboot
+idempotence tests remain. Clearly labelled synthetic rows remain on SD.
+
+Not a field release. Original remaining gates, including durable reboot
+semantics, multi-Node load/profile matrix, role-cycle qualification, production
+metrics, UI interaction, startup anomaly, altitude and final normal/endurance
+checks are still open.
+
+2026-11-23 controlled persistence-ACK loss:
+Core bench app SHA7c157a57295924287f7f07bc3afa4ca3d137b90a87f8da8f42e579cd3927882b
+adds a one-shot, 60-second-expiring, numbered-fixture-only persistence ACK drop.
+Core app-only flash verified SPIFFS and protected low flash unchanged.
+Native fixture tests pass with -Wall -Wextra -Werror, including source/ID/status
+matching, one-shot consumption, ambient exclusion and wrap-safe expiration.
+
+First attempt captures/fixture-ack-loss did NOT execute: Node refused fixture
+assignment prerequisites; no admission/no dropped ACK. Nine Nodes exhibited
+18 total lease expirations during115s; Core TX congestion persisted. Keep this
+failure open. No reset used to discard evidence.
+Same-boot captures/control-pause-resume confirmed all10 pause/resume, zero
+lease expirations. Paused sampled80s:0new CoreTXfull/expired; resumed sampled70s:
+122newFull,0newExpired. This did not reproduce sustained prior congestion.
+It does not establish root cause or loss-free ambient delivery.
+
+Retry captures/fixture-ack-loss-retry passed check_fixture_ack_loss.py:
+run c63d174e,12 admitted,12 persisted terminal ACKs,12 independently streamed
+SD rows,0 duplicate rows. Suppressed persistence ACK sessiondff872eb6790ddc6
+sequence88 was followed by accepted Node retransmission andDuplicatePersisted
+terminal ACK2.041752s later. Fleet convergence, crash/serial, Core RX/storage/
+parse checks passed. All10 producers confirmed resumed afterward.
+The fault is application ACK suppression before Core radio queue, not an RF
+fault. Same Core boot only; durable Core-reboot idempotence remains open.
+
+2026-11-24 UTC full diagnostic fleet rollout and two-Node fixture:
+All10Nodes updated tobench9264ac0e715dcfa4c8be258ea7de7bc7cac6515425d94cb867b50ebb6d765ea8
+through sequentialMAC/partitionguard. inventory/fixture-fleet-nodes/completed.json
+contains10distinctverifiedboards,eachSPIFFS+lowflashbefore/afterequal. Corealready
+onthisimage,notreflashed. Fleetready70s passedconvergence/storage/crash/serial;
+all10resumeconfirmed,zeroleaseexpirations. GPSinitially0,recoveredinpassive120s
+capturefixture-fleet-gps-wait; nofakeGPS/injectionduringno-fixperiod.
+
+captures/fixture-2-node215s:COM18rune5d5eead andCOM19run02468811,12recordseach,
+24admitted=24persistedterminalACKs=24independentSDrows,zeroqueueFull/duplicates.
+check_multinode_fixture.py passed,includingall10paused/resumed,noleaseexpiry,
+fleetconvergence/storagechecks. Sevenhostreconciliationtests verifyrejectionof
+missing/duplicaterows,wrongIDs,unconfirmedoutcomes andwrongradiofields.
+Scope:two simultaneousinjectorswithall10Nodesconnected,NOTatwo-boardcluster
+profile,noreboot/fullsaturation/enduranceguarantee. Four-injectortestnext.
+
+2026-11-24 UTC four/eight simultaneousinjectorresults (all10Nodesconnected):
+fixture-4-node:48admitted=48persistedterminalACKs=48SDrows,0duplicates/full,
+zero leasesexpired,all10resumed;fullcheck_multinode_fixturePASS.
+fixture-8-node:96admitted=96persistedterminalACKs=96SDrows,0duplicatesinindependent
+perNodereconciliation. OVERALLFAIL:CoreRXqueuefullcounter0->46duringburst;
+COM19leaseexpiredtwice(oneburst/onepostresume),COM24onceburst. All10resumed.
+No8Nodeoverallqualification;10injectortestheldpendingcontrol/receivebackpressure
+investigation. Fullcaptureandfailure-analysis.jsonpreserved. Thisisrecovered
+recorddeliverydespiteRXoverflow,notloss-freeoperationorassignmentcontinuity.

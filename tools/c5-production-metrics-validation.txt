@@ -1,0 +1,45 @@
+Production counter visibility candidate, 2026-11-24 UTC
+
+Gap: Bench::add and nodeTxRecovery compiled to no-ops in normal firmware.
+Existing v2 delivery and Core TX reports did not expose all receive, malformed,
+legacy ACK, buffer and storage counters. The counters and names now live in
+CollectionMetrics.cpp, independently of diagnostic commands and bypasses.
+The diagnostic report retains its existing labels and format.
+
+Normal Bench::poll delegates only to productionReport: an atomic-counter sample
+every ten seconds, printed one short line per 50 ms when UART capacity permits.
+Each line carries its sample timestamp. A busy UART postpones output without
+clearing counters or allocating an unbounded report queue. Samples are atomic
+per counter, not a transaction across every counter. Other concurrent serial
+writers can still contend for the UART; this is not a global nonblocking-I/O
+guarantee. Installed Arduino-ESP32 3.3.2 uartAvailableForWrite reports FIFO or
+configured TX-ring space, which was checked before choosing this mechanism.
+
+The native normal-build test verifies named nonzero drop/recovery reports,
+sampling versus later increments, UART backpressure, output pacing, absence of
+the bench marker, geofence bypass remaining false, and 100,000 increments from
+four concurrent threads without lost counts. An initial negative-enum test was
+invalid C++; it was corrected to use the defined Count sentinel. Tests pass.
+
+The CI native step now discovers all fifteen C++ tests and supplies their
+required implementation units/stubs. All fifteen passed locally with Zig C++17,
+-Wall -Wextra -Wpedantic -Werror. Existing Python contracts pass. The Pager
+contract previously required immediate temporary-peer deletion; it now checks
+queue acceptance before dequeue and peer cleanup under completion ownership.
+This is local validation and CI wiring, not a claim that hosted CI has run.
+
+Normal C5 build passed: application 1,877,120 bytes; static RAM 81,312 bytes.
+SHA256 bf0e9d35c9e07660fe65e21e7368c1c0d2b8fc5c8740cbd12f51b31d8684ccc4
+Partition/image checks passed. Production metric names/format are present;
+the diagnostic marker, fixture command and radio-fault command are absent.
+Artifact/source archive: build/collection-metrics-normal.* and
+build/collection-metrics-source in the parent workspace. Not flashed.
+
+Diagnostic build also passed: application 1,876,384 bytes, static RAM 84,384.
+SHA256 334384e38b70e084d4d006b93bc3781f6fcecc5c1c516dbd4a1e34f0f9766a23
+Archived as build/collection-metrics-bench.*; not flashed. Live reporting
+regression remains pending. This change
+does not yet add every metric in the original plan: receive queue high-water,
+per-source/type breakdowns and the remaining discovery/scan/liveness accounting
+still need an explicit audit and implementation. Normal production restoration,
+role-transition qualification, physical profiles and endurance remain open.

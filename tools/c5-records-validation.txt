@@ -1,0 +1,42 @@
+C5 CORE ADMISSION/ROLLOVER VALIDATION - 2026-11-23 UTC
+
+Hardware probes reproduced loss before repair: all three admission cases (no
+GPS, disabled buffer, full buffer) incorrectly prevented a subsequent eligible
+retry; rollover discarded a pending old-file record when its save failed.
+The baseline probe extracted the original admission ordering into the same
+helper called by production Core RX. The repaired helper and Buffer API now
+report admission success, check complete payload/header capacity, mark duplicate
+history only after admission and defer rollover while old data remains pending.
+Counter resets and new-log headers depend on successful opening.
+
+On the Core, all three admission recovery cases passed after repair, including
+single-copy SD readback and duplicate suppression after success. Failed rollover
+preserved old bytes and recovered into separate byte-exact old/new files. Failed
+candidate creation retained the previous destination and allowed further writes.
+Two exact-capacity buffers saved 4096 bytes; full and oversized additions were
+rejected. The previous eight storage fault/recovery cases remained 8/8 passing.
+
+Both diagnostic and normal SDK 3.3.2 C5 builds passed. Core app0 only was flashed,
+with backup, identity/partition guards, image verification and unchanged protected
+low flash/SPIFFS. Nodes retained their prior assignment-repair image.
+Core diagnostic SHA256:
+a9402746c84787e22e7b0f2873e1d64cbcc6f59a89de38cf0c1849b82977e0e0
+
+A clean 180-second full-cluster restart recorded 324 texts, 324 ACK send queues,
+52 append attempts and 5318/5318 SD bytes with complete snapshot readback. All ten
+nodes matched Core v11 and covered all 40 indices once. No observed crashes,
+serial errors, buffer-full drops, receive/ACK queue overflow or SD errors.
+Fourteen TX completion failures remain; this is not proof of lossless delivery.
+
+Use check_records_probe.py and check_storage_probe.py against the workspace's
+captures/records-recovery; check_records_probe.py --baseline validates the
+expected failures in captures/records-baseline. Integration checks ensure actual
+Core RX calls the tested helper and rollover checks its result.
+
+These probes use synthetic records in separate bench files and restore their
+temporary duplicate-history entry. No RF retry was injected; node retransmission
+and receipt-vs-durable ACK semantics are unchanged. Natural 10000-entry rollover
+was not reached; the Buffer transition was exercised and counter gating checked
+in source. SOLO callback concurrency, manual file deletion and initial log-open
+retry are not qualified. No power-cut durability or release approval is claimed.
+Full evidence and remaining scope: parent workspace RECORDS-MILESTONE.txt.

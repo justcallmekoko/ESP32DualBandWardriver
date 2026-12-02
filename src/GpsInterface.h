@@ -4,6 +4,7 @@
 #define GpsInterface_h
 
 #include <MicroNMEA.h>
+#include "GpsAltitude.h"
 #include <SoftwareSerial.h>
 #include <LinkedList.h>
 
@@ -40,6 +41,9 @@ class GpsInterface {
   public:
     void begin();
     void main();
+#ifdef C5_BENCH_MODE
+    void holdBenchInput(bool hold) { benchInputHeld = hold; }
+#endif
 
     int getNumSats();
     String getNumSatsString();
@@ -49,6 +53,7 @@ class GpsInterface {
     String getLat();
     String getLon();
     float getAlt();
+    String getAltitudeCsv();
     float getAccuracy();
     String getDatetime();
     String getText();
@@ -96,11 +101,16 @@ class GpsInterface {
     String lat = "";
     String lon = "";
     float altf = 0.0;
+    GpsAltitude csvAltitude;
     float accuracy = 0.0;
     String datetime = "";
     
     bool gps_enabled = false;
     bool good_fix = false;
+    uint32_t lastFixMs = 0;
+#ifdef C5_BENCH_MODE
+    bool benchInputHeld = false;
+#endif
     char nav_system='\0';
     uint8_t num_sats = 0;
 
@@ -118,7 +128,7 @@ class GpsInterface {
     void flush_queue_textin();
     void flush_queue_nmea();
     String dt_string_from_gps();
-    void setGPSInfo();
+    void setGPSInfo(bool fix);
 };
 
 #endif

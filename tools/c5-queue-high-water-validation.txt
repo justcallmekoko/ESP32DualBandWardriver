@@ -1,0 +1,43 @@
+Queue occupancy metrics validation
+
+Source: base 13c5f0a plus QueueHighWater.h, WiFiOps.cpp, CollectionMetrics.cpp,
+BenchDiagnostics.h and native test changes in this checkpoint.
+
+The shared RX queue (capacity 64) and Node delivery ACK queue (capacity 32)
+use a conservative occupancy upper bound sampled before each successful push.
+OnDataRecv is their sole producer. Espressif IDF 5.5.1 documents that callback
+as running in the Wi-Fi task:
+https://docs.espressif.com/projects/esp-idf/en/v5.5.1/esp32c5/api-reference/network/esp_now.html#receiving-esp-now-data
+The C5 documentation carries a not-yet-updated warning; the concurrency assumption
+is explicit, not inferred from a hardware measurement. Concurrent consumers only
+remove entries. The bound can overstate a peak by one; it must not be presented as
+an exact measured peak. It cannot understate occupancy for this producer model.
+Legacy record ACK queue producer and consumer are both main-task owned, so its
+post-push sample is exact. Queue-full failures retain their existing counters.
+
+Atomic maxima are visible in both normal and bench builds. Counters are cumulative
+since boot, not reset per report. The normal reporter retains pacing/backpressure.
+Native test enumerates every depth and possible consumer interleaving for capacities
+1..64. Atomic max concurrency/reporting is checked in test_collection_metrics.
+All 16 native tests passed with Zig C++ and warnings-as-errors on this checkpoint.
+
+Not yet hardware qualified. These three counters do not complete the full original
+metrics requirements: per-source/type, discovery and persistence queue accounting
+still require reconciliation. No field-readiness claim.
+
+Hardware canary (Core only, Nodes retain window firmware):
+Core app-only image0818adaf78ebeede71fab7257023b2a7654f15f0276693325fb2008f76343e9e
+at0x10000, sourcef80074b (queue commit plus production send counter guard fix).
+Normal31b0b29 build8f0e5408c0fc2227ebc133e54aa081ce02edbbe282b2148ccebf26269486947f
+build passed and partition/header verified, not flashed; predates sendcounterfix.
+Bench app1876624/staticRAM84384; normal app1877376/staticRAM81328.
+
+inventory/highwater-core/verification.json verifies application bytes and identical
+SPIFFS/lowflash before/after. captures/highwater-maintenance-drain confirms all10
+paused and empty prior to flash. captures/highwater-core-startup (80seconds) passes
+startup/convergence/clean counters/SD prefix readback, all10resume/no leaseexpiry.
+Core reported peaks: RX conservative upper6/64, legacyACK0/8, CoreTX6/8.
+Queue checker passes only these Core queues; no fullfleetcapacity claim.
+Local analyze_bench.py needed expectedcountercount30 (previous27), explaining its
+initial No complete telemetry frames error. Full check then passed. Node metrics,
+numbered load on this image, production runtime, role/reboot/endurance stillpending.

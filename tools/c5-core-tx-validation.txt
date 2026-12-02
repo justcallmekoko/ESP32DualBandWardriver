@@ -1,0 +1,74 @@
+Core transmit dispatcher, 2026-11-23
+
+All Core pairing replies, assignments, legacy record ACKs and v2 delivery ACKs
+now share an eight-frame, main-task-owned queue. Two slots are reserved for
+control traffic; pending assignments for a destination can coalesce. Only one
+driver send is in flight. Callbacks marshal results to main; temporary peers
+are retired afterward, and plaintext pairing replies finish before encrypted
+peer upgrade. Matching peers are reused rather than deleted and recreated.
+
+The queue expires unsent jobs after two seconds, allows three accepted send
+attempts, and backs off API rejection without counting it as a radio attempt.
+A missing completion holds the frame until transport teardown; recovery uses
+the shared radio lifecycle. Known completion/API rejection is accounted before
+teardown marks a remaining send as interrupted. This is not application-level
+assignment acknowledgement, and radio completion is not record persistence.
+
+Host queue tests cover reserved capacity, coalescing, in-flight lifetime,
+retry bounds, clock wrap, API rejection and teardown accounting. Integration
+checks cover all four send paths, deferred peer cleanup and Node send tracking.
+
+Bench binary core-tx-dispatch-pilot.bin SHA256:
+7fd001e7294f6dfd2720e2a78defee63b61329a37d039f3578752da1f1288d9c
+Sketch 1,863,900 bytes; static RAM 81,584 bytes. Core app-only flash verified
+the original SPIFFS and protected low flash unchanged.
+
+captures/core-tx-dispatch-baseline: 240 seconds, all ten assignments matched,
+RX/SD progressed, complete SD readback, zero receive/ACK queue overflow and
+storage/parse errors. Dispatcher final: 410 queued jobs, 458 accepted sends,
+458 completions, 58 failed callbacks, 10 jobs exhausted retries, zero expired,
+interrupted or stalled sends. Queue high-water eight; 97 admission-backpressure
+attempts. These are not 97 lost records, nor is this a loss-free transport run.
+
+captures/core-tx-peer-probe: five probes verified actual completion followed by
+temporary-peer cleanup and restoration; three safely deferred on a busy queue.
+The fixture traverses production parsing/ACK queueing with append disabled.
+Fleet convergence, SD readback and clean queue/storage/parse checks passed.
+
+Normal compile also passed, app partition validated, diagnostic command absent:
+core-tx-normal-compile.bin SHA256
+467059f4b7e7e871a602c5147bb08174faeafd1b4a780170f300ae85c37e0a95
+Sketch 1,865,854 bytes; static RAM 78,800 bytes. Not flashed or field-qualified.
+
+At the initial checkpoint, missing-callback/API-rejection hardware injection, encrypted pairing recovery,
+full-fleet v2 delivery, exact SD ID extraction, startup-failure root cause,
+role transitions and final endurance remained outstanding. Passing this window
+does not establish that this change fixes the intermittent startup failure.
+
+Follow-up fault build and live control
+Bench artifact core-tx-fault-pilot.bin SHA256:
+6867bafeff2acf477ccba154f68f38f92874f6c5ac825d6bd6ff84b31d50a919
+One-shot diagnostic commands inject API rejection and discard one callback.
+Normal firmware omits these controls. Encrypted post-reply peer restoration
+also runs after API rejection, so a rejected send cannot leave that peer in
+the temporary plaintext mode; encrypted hardware testing remains outstanding.
+
+captures/core-tx-faults, 250 seconds: exactly one injected API rejection,
+one dropped callback, and one successful transport recovery after 2.056505s.
+All ten assignments matched afterward; RX and SD progressed. No receive/ACK
+queue overflow, storage or parse errors. Three startup battery-detection I2C
+NACKs were bounded by explicit probe markers and SDK uptime about 3.94 seconds;
+no runtime I2C errors. The missed boot banner initially caused a checker false
+positive; its classification was corrected using those retained raw logs.
+
+Final dispatcher counters: 460 accepted queue jobs, 585 accepted radio sends,
+584 callbacks, 152 failed callbacks, one interrupted send, four expired jobs,
+24 retry-exhausted jobs, depth zero. Both send and queue-job conservation checks
+pass. The fault test is successful recovery evidence, not loss-free delivery
+or independent record persistence proof. Full-fleet v2 and startup root cause
+remain open.
+
+Updated normal compile: 1,865,832 sketch bytes, 78,800 static RAM bytes.
+core-tx-fault-normal-compile.bin SHA256:
+5f852cb0fb533d584928dfd54a50fb69cfd9a902a884bbc56d8e979dea057593
+Partition validated and fault commands/diagnostic markers absent; not flashed.

@@ -30,7 +30,7 @@
 #endif
 
 //// Firmware info stuff
-#define FIRMWARE_VERSION "v2.4.1"
+#define FIRMWARE_VERSION "v2.5.0"
 
 //// Role stuff
 #define SOLO
@@ -187,7 +187,9 @@
 
 
 ////WiFi stuff
-#define mac_history_len 200
+// Per radio. The two reference drives contained up to 230 distinct Wi-Fi
+// BSSIDs in 120 seconds. BLE churn stays within a separate fixed bank.
+#define mac_history_len 240
 #define CHANNEL_TIMER 80
 #define SOLO_SCAN_MIN_DWELL_MS 80  // conservative probe-response window
 #define SOLO_SCAN_MAX_DWELL_MS 120 // remain longer when an AP responds

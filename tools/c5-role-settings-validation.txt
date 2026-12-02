@@ -1,0 +1,47 @@
+Checked role-settings persistence development
+
+Settings::saveRole validates the sole canonical Int mode entry, mode range and
+current disk snapshot, changes only that value, serializes the candidate fully,
+and publishes it using SettingsStorage::commitRoleSettings. Bench public saveRole
+returnsfalse without accessing SPIFFS. UI/web/startup callers are not integrated
+yet, so this does not close the mode-switch requirement.
+
+Writer checks fwrite, fflush, fsync, fclose and exact candidate readback before
+moving the current file to a retained backup and publishing the temporary file.
+On publish failure it attempts restoration. If restoration also fails, begin()
+can load a validated backup. Valid primary settings take precedence. Startup
+fallback never overwrites files; a damaged or externally changed primary causes
+a subsequent role save to refuse rather than overwrite a newer/valid backup.
+
+Native runtime test executes the production commit function against temporary
+host files with injected OS operation failures: short/corrupt writes, flush,
+sync, output/verify close, backup removal, first/second rename, and failed rollback.
+All11 scenarios passed, plus empty candidate/missing primary rejection. A failed
+rollback leaves original bytes in the backup. This is not physical power-cut or
+SPIFFS metadata atomicity evidence. Temp files/backup require additional free space;
+out-of-space must fail without replacing the validated primary.
+
+IDF5.5.1 primary implementation confirms SPIFFS VFS fsync calls SPIFFS_fflush and
+propagates failure, and rename delegates to SPIFFS_rename:
+https://raw.githubusercontent.com/espressif/esp-idf/v5.5.1/components/spiffs/esp_spiffs.c
+No assumption that rename overwrites an existing destination is used.
+
+Existing bench settings fixture extended with a separate SD role.json file:
+normal writer commit, unrelated-string preservation, valid-primary preference,
+corrupt-primary backup fallback, damaged-primary refusal, and bench public-write
+block. These device assertions passed in role-settings-canary on Core source43ca9b5.
+No live SPIFFS writes performed. The combined fleet gate FAILED (9/10 current,
+26 RX queue drops, node lease expirations); do not label that capture clean.
+
+Follow-up timing investigation:
+bench sd firmware command at 02:38:09.408770 UTC, completion at 02:38:26.442509:
+17.034 seconds scanning the entire SD root synchronously. RX overflow was zero
+through 02:37:59 and 26 at 02:38:26. Eight nodes expired during this SD stall;
+COM23 also expired earlier at 02:36:54 and COM18 at 02:37:47. The inventory stall
+therefore does not explain all expirations. Settings fixture itself completed
+all7 original cases and all6 role assertions; completion02:37:39.543138.
+Changed diagnostic firmware inventory to retain its directory handle and process
+one entry per poll, reporting total and maximum step times. Host runtime harness
+executes actual service through240 mixed entries and checks one step per call,
+96 matching files, handle closure and single completion. PASS. Individual SD
+calls can still block; physical timing qualification remains required.
