@@ -15,7 +15,8 @@ def main():
     source = (ROOT / 'src/WiFiOps.cpp').read_text()
     start = source.index(' WiFiOps::deinitBLE() {')
     start = source.rfind('\n', 0, start) + 1
-    end = source.index('bool WiFiOps::tryConnectToWiFi', start)
+    init_start = source.index('bool WiFiOps::initBLE() {', start)
+    end = source.index('\n}', init_start) + 2
     methods = source[start:end]
     harness = r'''
 #include <cassert>
