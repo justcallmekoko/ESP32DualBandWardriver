@@ -7,6 +7,37 @@ constexpr uint8_t CHANNELS_PER_PAGE = 8;
 constexpr uint32_t POPULARITY_PAGE_TIME_MS = 4000;
 constexpr uint8_t POPULARITY_GRAPH_BOTTOM = 65;
 constexpr uint8_t POPULARITY_MAX_BAR_HEIGHT = 48;
+
+void drawCollectionCount(uint32_t count, uint16_t color) {
+  auto& tft = *display.tft;
+  tft.setTextColor(color, ST77XX_BLACK);
+  if (count < 10000) {
+    tft.print(count);
+    return;
+  }
+
+  uint32_t unit = 1000;
+  char suffix = 'K';
+  if (count >= 1000000000) {
+    unit = 1000000000;
+    suffix = 'B';
+  } else if (count >= 1000000) {
+    unit = 1000000;
+    suffix = 'M';
+  }
+  const uint32_t whole = count / unit;
+  const uint32_t tenth = (count % unit) / (unit / 10);
+  tft.print(whole);
+  if (whole < 100 && tenth != 0) {
+    // A four-pixel decimal cell leaves room for 99.9K in a 53-pixel column.
+    const int16_t x = tft.getCursorX();
+    const int16_t y = tft.getCursorY();
+    tft.fillRect(x, y + 12, 2, 2, color);
+    tft.setCursor(x + 4, y);
+    tft.print(tenth);
+  }
+  tft.print(suffix);
+}
 }
 
 void UI::begin() {
@@ -576,55 +607,26 @@ void UI::drawStatsNew(uint32_t currentTime, uint32_t count2g4, uint32_t count5g,
   // ---- Big counts (size 2 = 12x16px per char) ----
   display.tft->setTextSize(2);
 
-  String s24  = String(count2g4);
-  String s5   = String(count5g);
-  String sble = String(bleCount);
-
-  // Pad with trailing spaces to erase stale wider digits
-  while (s24.length()  < 4) s24  += " ";
-  while (s5.length()   < 4) s5   += " ";
-  while (sble.length() < 4) sble += " ";
-
-  display.tft->setTextColor(ST77XX_CYAN, ST77XX_BLACK);
-  display.tft->setCursor(col_w * 0 + 2, 30);
-  display.tft->print(s24);
-
-  display.tft->setTextColor(ST77XX_CYAN, ST77XX_BLACK);
-  display.tft->setCursor(col_w * 1 + 2, 30);
-  display.tft->print(s5);
-
-  display.tft->setTextColor(0xF81F, ST77XX_BLACK); // magenta/purple
-  display.tft->setCursor(col_w * 2 + 2, 30);
-  display.tft->print(sble);
+  display.tft->setCursor(1, 30);
+  drawCollectionCount(count2g4, ST77XX_CYAN);
+  display.tft->setCursor(col_w + 1, 30);
+  drawCollectionCount(count5g, ST77XX_CYAN);
+  display.tft->setCursor(2 * col_w + 1, 30);
+  drawCollectionCount(bleCount, 0xF81F);
 
   // ---- Divider ----
   display.tft->drawFastHLine(0, 47, TFT_WIDTH, 0x4208);
 
   // ---- Totals (size 2) ----
-  display.tft->setTextSize(2);
-
-  String totalNets = String(wifi_ops.getTotalNetCount());
-  String totalBLE  = String(wifi_ops.getTotalBLECount());
-  while (totalNets.length() < 5) totalNets += " ";
-  while (totalBLE.length()  < 5) totalBLE  += " ";
-
   display.tft->setCursor(0, 50);
   display.tft->setTextColor(0x7BEF, ST77XX_BLACK);
   display.tft->print("W:");
-  display.tft->setTextColor(ST77XX_GREEN, ST77XX_BLACK);
-  if (wifi_ops.getTotalNetCount() > 9999)
-    display.tft->setTextSize(1);
-  display.tft->print(totalNets);
-  display.tft->setTextSize(2);
+  drawCollectionCount(wifi_ops.getTotalNetCount(), ST77XX_GREEN);
 
   display.tft->setCursor(TFT_WIDTH / 2, 50);
   display.tft->setTextColor(0x7BEF, ST77XX_BLACK);
   display.tft->print("B:");
-  display.tft->setTextColor(0xF81F, ST77XX_BLACK);
-  if (wifi_ops.getTotalBLECount() > 9999)
-    display.tft->setTextSize(1);
-  display.tft->print(totalBLE);
-  display.tft->setTextSize(2);
+  drawCollectionCount(wifi_ops.getTotalBLECount(), 0xF81F);
 
   // ---- Geofence label (size 1, bottom row) ----
   display.tft->setTextSize(1);
