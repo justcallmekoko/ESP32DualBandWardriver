@@ -28,6 +28,7 @@ class Display {
 
     void begin();
     void main(uint32_t currentTime);
+    bool adminExitHint = false;
     void clearScreen();
     void ctrlBacklight(bool on = true);
     void drawCenteredText(String text, bool centerVertically = false);
