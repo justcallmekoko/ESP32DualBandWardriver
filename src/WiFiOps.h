@@ -131,6 +131,7 @@ class WiFiOps
     bool roleRequestAttempted = false;
     uint32_t roleRequestStartedAt = 0, roleRequestLastAt = 0;
     void serviceRoleRequest();
+    bool sendCsvUpload(const String& path, bool wigle);
 
     wifi_country_t country = {
       .cc = "PH",
@@ -187,6 +188,7 @@ class WiFiOps
     uint8_t getNodeEndChannel(uint8_t slot);
     uint8_t getActiveNodeCount();
     uint8_t getAssignableNodeCount();
+    void runStartupAdmin();
     void showCountdown();
     int runWardrive(uint32_t currentTime);
     void scanBLE();

@@ -2,6 +2,7 @@
 #include "BenchDiagnostics.h"
 #include "configs.h"
 #include "BatteryInterface.h"
+#include "BleFixTrial.h"
 #include "Buffer.h"
 #include "settings.h"
 #include "display.h"
@@ -127,9 +128,12 @@ void setup() {
   const bool wifiPrepared = wifi_ops.begin(c_btn.justPressed());
 
   // Init GPS only after admin mode has exited.
+  BleFixTrial::begin(wifi_ops.run_mode == CORE_MODE && sd_obj.supported);
   gps.begin();
 
   gps.main();
+  BleFixTrial::observeFix(gps.getFixStatus(), gps.getNumSats());
+  BleFixTrial::service();
   if (wifiPrepared && wifi_ops.finishStartup())
     Logger::log(GUD_MSG, "Initialization complete!");
   else
@@ -192,6 +196,8 @@ void loop() {
   { RuntimeTiming::Scope timing(RuntimeTiming::Settings, measureCore); settings.main(currentTime); }
   { RuntimeTiming::Scope timing(RuntimeTiming::Battery, measureCore); battery.main(currentTime); }
   { RuntimeTiming::Scope timing(RuntimeTiming::Gps, measureCore); gps.main(); }
+  BleFixTrial::observeFix(gps.getFixStatus(), gps.getNumSats());
+  BleFixTrial::service();
   { RuntimeTiming::Scope timing(RuntimeTiming::Sd, measureCore); sd_obj.main(); }
   { RuntimeTiming::Scope timing(RuntimeTiming::Buffer, measureCore); serviceBufferedLogs(wifi_ops.run_mode == CORE_MODE); }
   { RuntimeTiming::Scope timing(RuntimeTiming::Ui, measureCore); ui_obj.main(currentTime); }

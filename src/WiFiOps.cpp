@@ -15,6 +15,12 @@
 #include "AssignmentRefresh.h"
 #include "NodeAssignment.h"
 #include "WiFiOps.h"
+#include "UploadGzip.h"
+#include "BleFixTrial.h"
+#include "Switches.h"
+extern Switches c_btn;
+#include <algorithm>
+#include <memory>
 #include "BatteryInterface.h"
 #include "ChannelDwell.h"
 #include "CoreChannelPopularity.h"
@@ -1158,7 +1164,7 @@ bool WiFiOps::sendAdminToNodeSlot(uint8_t slot, const uint8_t* dest_mac) {
     desired.nodeSession = node.control.nodeSession;
     desired.range = {wifi_ops.current_assignment_version, node.assigned_index,
       wifi_ops.getAssignableNodeCount(), node.start_channel_idx, node.end_channel_idx};
-    desired.ble = !memcmp(bleOwner, node.mac, 6);
+    desired.ble = BleFixTrial::allowBle() && !memcmp(bleOwner, node.mac, 6);
 #ifdef C5_BENCH_MODE
     if (benchBlePolicy != BenchBlePolicy::Elected)
       desired.ble = benchBlePolicy == BenchBlePolicy::All && node.control.ble;
@@ -1890,6 +1896,7 @@ void WiFiOps::processReceivedData(const esp_now_recv_info_t* info, const uint8_t
       if (slot >= 0 && ClusterControl::decode(data, len, ack) &&
           node_table[slot].assignmentRetry.acknowledge(ack, millis())) {
         node_table[slot].flags &= ~NODE_FLAG_ADMIN_DIRTY;
+        BleFixTrial::applied(ack.ble);
         Serial.printf("CORE control applied node=%s generation=%lu ble=%u\n",
           srcMacStr, (unsigned long)ack.generation, ack.ble);
       }
@@ -3863,6 +3870,14 @@ bool WiFiOps::initBLE() {
   return true;
 }
 
+// A tap can occur while the Wi-Fi driver or an HTTP handler owns the main loop.
+static volatile bool adminSelectPressed = false;
+#if C_BTN >= 0
+static void ARDUINO_ISR_ATTR onAdminSelect() {
+  adminSelectPressed = true;
+}
+#endif
+
 bool WiFiOps::tryConnectToWiFi(unsigned long timeoutMs) {
 
   display.clearScreen();
@@ -3894,8 +3909,8 @@ bool WiFiOps::tryConnectToWiFi(unsigned long timeoutMs) {
   // Wait while we connect
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < timeoutMs) {
-    delay(500);
-    Serial.print(".");
+    if (adminSelectPressed) return false;
+    delay(10);
   }
 
   // Output status of connection attempt
@@ -3947,171 +3962,140 @@ void WiFiOps::startAccessPoint() {
   display.tft->println(WiFi.softAPIP().toString());
 }
 
-bool WiFiOps::wigleUpload(String filePath) {
-  //server.begin();
-
-  display.clearScreen();
-  display.drawCenteredText("Wigle Upload...", true);
-
-  delay(100);
-
-  if (!SD.exists(filePath)) {
-    display.clearScreen();
-    display.drawCenteredText(filePath + " not found", true);
-    Logger::log(WARN_MSG, "File does not exist: " + filePath);
-    return false;
+namespace {
+bool sendUploadBytes(WiFiClientSecure& socket, const uint8_t* bytes, size_t length) {
+  while (length) {
+    size_t sent = socket.write(bytes, std::min(length, size_t(4096)));
+    if (!sent || sent > length) return false;
+    bytes += sent;
+    length -= sent;
   }
-
-  File fileToUpload = SD.open(filePath);
-  if (!fileToUpload) {
-    display.clearScreen();
-    display.drawCenteredText("Could not open file", true);
-    Logger::log(WARN_MSG, "Could not open file: " + filePath);
-    return false;
-  }
-
-  // Load credentials
-  String username = settings.loadSetting<String>("wu");
-  String token = settings.loadSetting<String>("wt");
-  if (username.isEmpty() || token.isEmpty()) {
-    fileToUpload.close();
-    display.clearScreen();
-    display.drawCenteredText("No wigle creds", true);
-    Logger::log(WARN_MSG, "Missing wigle credentials");
-    return false;
-  }
-
-  Logger::log(STD_MSG, "Username: " + username);
-  Logger::log(STD_MSG, "Token: " + token);
-
-  String boundary = "----ESP32BOUNDARY";
-  String contentType = "multipart/form-data; boundary=" + boundary;
-
-  // Build parts
-  String part1 = "--" + boundary + "\r\n";
-  part1 += "Content-Disposition: form-data; name=\"file\"; filename=\"" + filePath + "\"\r\n";
-  part1 += "Content-Type: application/octet-stream\r\n\r\n";
-
-  String part2 = "\r\n--" + boundary + "\r\n";
-  part2 += "Content-Disposition: form-data; name=\"donate\"\r\n\r\non\r\n";
-
-  String part3 = "--" + boundary + "--\r\n";
-
-  int totalLength = part1.length() + fileToUpload.size() + part2.length() + part3.length();
-
-  Logger::log(STD_MSG, "part1.length(): " + String(part1.length()));
-  Logger::log(STD_MSG, "fileToUpload.size(): " + String(fileToUpload.size()));
-  Logger::log(STD_MSG, "part2.length(): " + String(part2.length()));
-  Logger::log(STD_MSG, "part3.length(): " + String(part3.length()));
-  Logger::log(STD_MSG, "Total Content-Length: " + String(totalLength));
-
-  Serial.print("File size: ");
-  Serial.println(fileToUpload.size());
-
-  // Connect manually via WiFiClientSecure
-  //WiFiClientSecure *client = new WiFiClientSecure();
-  //client.stop();
-  client->setInsecure();
-  client->setTimeout(5000);
-
-  if (!client->connect("api.wigle.net", 443)) {
-    fileToUpload.close();
-    //delete client;
-    client->stop();
-    display.clearScreen();
-    display.drawCenteredText("Could not connect", true);
-    Logger::log(WARN_MSG, "Failed to connected to api.wigle.net");
-    return false;
-  }
-
-  Serial.println("Connected");
-
-  // Compose headers
-  String auth = utils.base64Encode(username + ":" + token);
-
-  Serial.println("Finished encoding");
-
-  client->println("POST /api/v2/file/upload HTTP/1.1");
-  client->println("Host: api.wigle.net");
-  client->println("User-Agent: ESP32Uploader/1.0");
-  client->println("Accept: application/json");
-  client->println("Authorization: Basic " + auth);
-  client->println("Content-Type: " + contentType);
-  client->print("Content-Length: ");
-  client->println(totalLength);
-  client->println();
-  delay(100);
-
-  Serial.println("Finished sending header");
-
-  // Send body
-  client->print(part1);
-  const size_t BUFFER_SIZE = 4096; // 1KB at a time
-  uint8_t buffer[BUFFER_SIZE];
-
-  Serial.println("Finished sending part1");
-
-  uint8_t percent_sent = 0;
-
-  String display_percent = "";
-
-  size_t totalBytesSent = 0;
-  while (fileToUpload.available()) {
-    size_t bytesRead = fileToUpload.read(buffer, BUFFER_SIZE);
-    totalBytesSent += bytesRead;
-    Serial.print("Writing ");
-    Serial.print(totalBytesSent);
-    Serial.println(" bytes...");
-    percent_sent = (totalBytesSent * 100) / fileToUpload.size();
-    display.tft->drawRect(0, (TFT_HEIGHT / 3) * 2, TFT_WIDTH, TFT_HEIGHT, ST77XX_BLACK);
-    display.tft->setCursor(0, (TFT_HEIGHT / 3) * 2);
-    display_percent = (String)percent_sent + "%";
-    display.drawCenteredText(display_percent, false);
-    client->write(buffer, bytesRead);
-  }
-
-  Logger::log(STD_MSG, "Uploaded file bytes: " + String(totalBytesSent));
-
-  client->print(part2);
-  client->print(part3);
-  client->flush();
-
-  Serial.println("Finished sending part2 and part3");
-
-  fileToUpload.close();
-
-
-  // Read response
-  String response;
-  unsigned long timeout = millis();
-  while (millis() - timeout < 5000) {
-    while (client->available()) {
-      char c = client->read();
-      response += c;
-    }
-
-    delay(10);
-  }
-
-  if (millis() - timeout > 5000)
-    Logger::log(WARN_MSG, "Timeout reached");
-  if (!client->connected())
-    Logger::log(WARN_MSG, "Client disconnected");
-      
-  client->stop();
-
-  String respTrunc = response.length() > 200 ? response.substring(0, 200) : response;
-  Logger::log(STD_MSG, "[WIGLE] Response: " + respTrunc);
-
-  bool ok = response.indexOf("200 OK") >= 0;
-
-  display.clearScreen();
-  display.drawCenteredText(ok ? "WIGLE OK" : "WIGLE Failed", true);
-
-  return ok;
+  return true;
 }
 
-// ============================================================
+bool sendUploadText(WiFiClientSecure& socket, const String& text) {
+  return sendUploadBytes(socket, (const uint8_t*)text.c_str(), text.length());
+}
+}
+
+bool WiFiOps::wigleUpload(String path) { return sendCsvUpload(path, true); }
+bool WiFiOps::wdgwarsUpload(String path) { return sendCsvUpload(path, false); }
+
+bool WiFiOps::sendCsvUpload(const String& path, bool wigle) {
+  const char* host = wigle ? "api.wigle.net" : "wdgwars.pl";
+  const char* endpoint = wigle ? "/api/v2/file/upload" : "/api/v2/upload-csv";
+  display.clearScreen();
+  display.drawCenteredText(wigle ? "WiGLE upload..." : "WDG upload...", true);
+  File file = SD.open(path, FILE_READ);
+  if (!file || file.isDirectory()) { display.drawCenteredText("Log unavailable", true); return false; }
+  String authorization;
+  if (wigle) {
+    String user = settings.loadSetting<String>("wu"), token = settings.loadSetting<String>("wt");
+    if (user.isEmpty() || token.isEmpty()) { display.drawCenteredText("No WiGLE creds", true); return false; }
+    authorization = "Authorization: Basic " + utils.base64Encode(user + ":" + token);
+  } else {
+    String key = settings.loadSetting<String>(WDG_KEY_NAME);
+    if (key.isEmpty()) { display.drawCenteredText("No WDG API key", true); return false; }
+    authorization = "X-API-Key: " + key;
+  }
+
+  const uint32_t rawSize = file.size();
+  std::unique_ptr<tdefl_compressor, decltype(&free)> encoder(
+    static_cast<tdefl_compressor*>(heap_caps_malloc(sizeof(tdefl_compressor), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)), &free);
+  auto read = [&](uint8_t* dst, size_t n) { return file.read(dst, n); };
+  uint64_t compressed = 0;
+  uint32_t originalCrc = 0;
+  bool gz = false;
+  if (encoder && rawSize) {
+    auto count = [&](const uint8_t*, size_t n) { compressed += n; return true; };
+    if (!gzipCsv(*encoder, rawSize, read, count, originalCrc)) return false;
+    gz = compressed < rawSize;
+  }
+  const String boundary = "----ESP32BOUNDARY";
+  for (;;) {
+    if (!file.seek(0) || file.size() != rawSize) return false;
+    String name = path.substring(path.lastIndexOf('/') + 1);
+    if (gz) {
+      if (name.endsWith(".log")) name.remove(name.length() - 4);
+      if (!name.endsWith(".csv")) name += ".csv";
+      name += ".gz";
+    } else encoder.reset();
+    String pre = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + name +
+                 "\"\r\nContent-Type: " + (gz ? "application/gzip" : "application/octet-stream") + "\r\n\r\n";
+    String post = "\r\n--" + boundary;
+    if (wigle) post += "\r\nContent-Disposition: form-data; name=\"donate\"\r\n\r\non\r\n--" + boundary;
+    post += "--\r\n";
+    const uint32_t body = gz ? uint32_t(compressed) : rawSize;
+    const uint64_t length = uint64_t(pre.length()) + body + post.length();
+    String header = String("POST ") + endpoint + " HTTP/1.0\r\nHost: " + host +
+                    "\r\nConnection: close\r\nUser-Agent: ESP32Uploader/1.0\r\nAccept: application/json\r\n" +
+                    authorization + "\r\nContent-Type: multipart/form-data; boundary=" + boundary +
+                    "\r\nContent-Length: " + String((unsigned long long)length) + "\r\n\r\n";
+
+    client->setInsecure(); // Same TLS policy as the existing upload clients.
+    if (!client->connect(host, 443)) { display.drawCenteredText("Connect failed", true); return false; }
+    Serial.printf("UPLOAD %s %s source=%lu payload=%lu\n", host, gz ? "gzip" : "plain",
+                  (unsigned long)rawSize, (unsigned long)body);
+    bool ok = sendUploadText(*client,header) && sendUploadText(*client,pre);
+    uint32_t sent = 0;
+    int lastPercent = -1;
+    auto send = [&](const uint8_t* data, size_t n) {
+      if (n > body - sent || !sendUploadBytes(*client,data,n)) return false;
+      sent += n;
+      int percent = body ? int(uint64_t(sent) * 100 / body) : 100;
+      if (percent != lastPercent) {
+        lastPercent = percent;
+        display.drawCenteredText(String(percent) + "%", false);
+      }
+      return true;
+    };
+    if (ok && gz) {
+      uint32_t crc = 0;
+      ok = gzipCsv(*encoder,rawSize,read,send,crc) && crc == originalCrc;
+    } else if (ok) {
+      uint8_t block[1024];
+      while (ok && sent < body) {
+        size_t n = read(block,std::min(sizeof(block),size_t(body-sent)));
+        ok = n && n <= sizeof(block) && send(block,n);
+      }
+    }
+    ok = ok && sent == body && sendUploadText(*client,post);
+    if (!ok) { client->stop(); display.drawCenteredText("Send failed", true); return false; }
+
+    // Request HTTP/1.0 with connection close. Bound both reply memory and time.
+    String response;
+    uint32_t start = millis();
+    while (millis() - start < 15000 && response.length() < 8192) {
+      while (client->available() && response.length() < 8192) {
+        int c = client->read();
+        if (c < 0) break;
+        response += char(c);
+      }
+      if (!client->connected() && !client->available()) break;
+      delay(5);
+    }
+    client->stop();
+    int firstSpace = response.indexOf(' ');
+    int status = response.startsWith("HTTP/") && firstSpace > 0 ? response.substring(firstSpace+1,firstSpace+4).toInt() : 0;
+    int separator = response.indexOf("\r\n\r\n");
+    String payload = separator >= 0 ? response.substring(separator+4) : String();
+    if (gz && (status == 415 || ((status == 400 || status == 422) &&
+          (payload.indexOf("unsupported") >= 0 || payload.indexOf("Unsupported") >= 0) &&
+          (payload.indexOf("format") >= 0 || payload.indexOf("extension") >= 0 ||
+           payload.indexOf("media type") >= 0 || payload.indexOf("file type") >= 0)))) {
+      gz = false;
+      continue;
+    }
+    StaticJsonDocument<96> filter, result;
+    filter[wigle ? "success" : "ok"] = true;
+    bool parsed = !deserializeJson(result, payload.c_str(), DeserializationOption::Filter(filter));
+    ok = separator >= 0 && status >= 200 && status < 300 &&
+         ((!wigle && status == 202) || (parsed && result[wigle ? "success" : "ok"].as<bool>()));
+    display.drawCenteredText(ok ? "Upload OK" : "Upload failed", true);
+    return ok;
+  }
+}
+
 // Chunk 3: WDG Wars upload + sidecar tracking system
 // ============================================================
 
@@ -4133,127 +4117,6 @@ void WiFiOps::writeSidecar(String filePath, String service) {
   } else {
     Logger::log(WARN_MSG, "[UPLOAD] Could not write sidecar: " + sidecarPath);
   }
-}
-
-// Upload one log file to WDG Wars.
-// Mirrors backendUpload() but uses X-API-Key auth and wdgwars.pl endpoint.
-bool WiFiOps::wdgwarsUpload(String filePath) {
-  display.clearScreen();
-  display.drawCenteredText("WDG Upload...", true);
-  delay(100);
-
-  if (!SD.exists(filePath)) {
-    display.drawCenteredText(filePath + " not found", true);
-    Logger::log(WARN_MSG, "[WDG] File not found: " + filePath);
-    return false;
-  }
-
-  String apiKey = settings.loadSetting<String>(WDG_KEY_NAME);
-  if (apiKey.isEmpty()) {
-    display.clearScreen();
-    display.drawCenteredText("No WDG API key", true);
-    Logger::log(WARN_MSG, "[WDG] No WDG Wars API key configured");
-    return false;
-  }
-
-  File fileToUpload = SD.open(filePath);
-  if (!fileToUpload) {
-    display.clearScreen();
-    display.drawCenteredText("Could not open file", true);
-    Logger::log(WARN_MSG, "[WDG] Could not open: " + filePath);
-    return false;
-  }
-
-  // Build multipart body
-  String boundary   = "----ESP32BOUNDARY";
-  String part1      = "--" + boundary + "\r\n";
-  part1 += "Content-Disposition: form-data; name=\"file\"; filename=\"" +
-           filePath + "\"\r\n";
-  part1 += "Content-Type: application/octet-stream\r\n\r\n";
-  String part2      = "\r\n--" + boundary + "--\r\n";
-  int totalLength   = part1.length() + fileToUpload.size() + part2.length();
-
-  Logger::log(STD_MSG, "[WDG] File size: " + String(fileToUpload.size()));
-  Logger::log(STD_MSG, "[WDG] Total length: " + String(totalLength));
-
-  client->setInsecure();
-  client->setTimeout(5000);
-
-  if (!client->connect("wdgwars.pl", 443)) {
-    fileToUpload.close();
-    client->stop();
-    display.clearScreen();
-    display.drawCenteredText("WDG connect fail", true);
-    Logger::log(WARN_MSG, "[WDG] Failed to connect to wdgwars.pl");
-    return false;
-  }
-
-  // HTTP request
-  client->println("POST /api/v2/upload-csv HTTP/1.1");
-  client->println("Host: wdgwars.pl");
-  client->println("User-Agent: ESP32Uploader/1.0");
-  client->println("Accept: application/json");
-  client->println("X-API-Key: " + apiKey);
-  client->println("Content-Type: multipart/form-data; boundary=" + boundary);
-  client->print("Content-Length: ");
-  client->println(totalLength);
-  client->println();
-
-  // Send body
-  client->print(part1);
-
-  const size_t CHUNK = 4096;
-  uint8_t buf[CHUNK];
-  size_t totalSent = 0;
-  uint8_t pct = 0;
-  String pctStr;
-
-  while (fileToUpload.available()) {
-    size_t n = fileToUpload.read(buf, CHUNK);
-    totalSent += n;
-    client->write(buf, n);
-    pct = (totalSent * 100) / fileToUpload.size();
-    display.tft->drawRect(0, (TFT_HEIGHT / 3) * 2, TFT_WIDTH,
-                          TFT_HEIGHT - (TFT_HEIGHT / 3) * 2, ST77XX_BLACK);
-    display.tft->setCursor(0, (TFT_HEIGHT / 3) * 2);
-    pctStr = String(pct) + "%";
-    display.drawCenteredText(pctStr, false);
-  }
-
-  client->print(part2);
-  client->flush();
-  fileToUpload.close();
-
-  Logger::log(STD_MSG, "[WDG] Bytes sent: " + String(totalSent));
-
-  // Read response
-  String response;
-  unsigned long t = millis();
-  while (millis() - t < 5000) {
-    while (client->available()) {
-      char c = client->read();
-      response += c;
-    }
-    if (!client->connected() && !client->available())
-      break;
-
-    delay(10);
-  }
-  client->stop();
-
-  // Capture first 200 chars of response for log viewer
-  String respTrunc = response.length() > 200 ? response.substring(0, 200) : response;
-  Logger::log(STD_MSG, "[WDG] Response: " + respTrunc);
-
-  // WDG Wars returns 200 on success
-  bool ok = response.indexOf("202 Accepted") >= 0 ||
-  response.indexOf("\"ok\":true") >= 0;
-
-  display.clearScreen();
-  display.drawCenteredText(ok ? "WDG OK" : "WDG Failed", true);
-  delay(1000);
-
-  return ok;
 }
 
 // Upload a single file to both WiGLE and WDG Wars.
@@ -4936,8 +4799,9 @@ void WiFiOps::serveConfigPage() {
 bool WiFiOps::monitorAP(unsigned long timeoutMs) {
   unsigned long start = millis();
   while (millis() - start < timeoutMs) {
+    if (adminSelectPressed) return false;
     this->showCountdown();
-    delay(100);
+    delay(10);
     if (WiFi.softAPgetStationNum() > 0) {
       Logger::log(GUD_MSG, "Client connected.");
       return true;
@@ -4945,7 +4809,6 @@ bool WiFiOps::monitorAP(unsigned long timeoutMs) {
   }
 
   Logger::log(STD_MSG, "Timeout reached with no client.");
-  shutdownAccessPoint();
   return false;
 }
 
@@ -4968,13 +4831,79 @@ void WiFiOps::shutdownAccessPoint(bool ap_active) {
 void WiFiOps::showCountdown() {
   if (millis() - this->last_timer > TIMER_UPDATE) {
     this->last_timer = millis();
-    display.tft->fillRect(0, SMALL_CHAR_HEIGHT * 2, TFT_WIDTH, TFT_HEIGHT - (SMALL_CHAR_HEIGHT * 2), ST77XX_BLACK);
+    display.tft->fillRect(0, SMALL_CHAR_HEIGHT * 4, TFT_WIDTH, SMALL_CHAR_HEIGHT * 4, ST77XX_BLACK);
     display.tft->setCursor(0, SMALL_CHAR_HEIGHT * 4);
-    display.tft->println("Wardring starts...\n");
+    display.tft->println("Wardriving starts...\n");
     display.tft->setTextSize(2);
     display.tft->println(60 - ((millis() - this->last_web_client_activity) / 1000));
     display.tft->setTextSize(1);
   }
+}
+
+void WiFiOps::runStartupAdmin() {
+  initWiFi();
+  if (adminSelectPressed) return;
+  const bool connected = tryConnectToWiFi();
+  if (adminSelectPressed) return;
+  connected_as_client = connected;
+  if (!connected) {
+    const uint32_t start = millis();
+    while (!adminSelectPressed && millis() - start < 1000) delay(10);
+    if (adminSelectPressed) return;
+    startAccessPoint();
+  }
+
+  serveConfigPage();
+  serving = true;
+  last_web_client_activity = millis();
+
+  if (!connected) {
+    if (monitorAP()) {
+      // A station joined while the unattended countdown was running.
+      display.tft->fillRect(0, SMALL_CHAR_HEIGHT * 4, TFT_WIDTH, SMALL_CHAR_HEIGHT * 4, ST77XX_BLACK);
+      display.tft->setCursor(0, SMALL_CHAR_HEIGHT * 4);
+      display.tft->print("Client connected");
+      while (serving && !adminSelectPressed) {
+        server.handleClient();
+        AdminSerialAction action = pollAdminSerialAction();
+        if (action != AdminSerialAction::NONE) {
+          if (action == AdminSerialAction::CORE) {
+            if (!requestRole(CORE_MODE)) {
+              Logger::log(WARN_MSG, "Mode request busy; admin remains active");
+              continue;
+            }
+          }
+          Logger::log(GUD_MSG, "Serial command: leaving admin mode");
+          break;
+        }
+        if (!WiFi.softAPgetStationNum()) {
+          Logger::log(STD_MSG, "Client disconnected.");
+          break;
+        }
+      }
+    }
+  } else {
+    while (serving && !adminSelectPressed) {
+      server.handleClient();
+      battery.main(millis());
+      AdminSerialAction action = pollAdminSerialAction();
+      if (action != AdminSerialAction::NONE) {
+        if (action == AdminSerialAction::CORE) {
+          if (!requestRole(CORE_MODE)) {
+            Logger::log(WARN_MSG, "Mode request busy; admin remains active");
+            continue;
+          }
+        }
+        Logger::log(GUD_MSG, "Serial command: leaving admin mode");
+        break;
+      }
+      if (WiFi.status() != WL_CONNECTED) {
+        Logger::log(WARN_MSG, "WiFi connection lost — resuming wardriving...");
+        break;
+      }
+    }
+  }
+  if (serving) shutdownAccessPoint(!connected);
 }
 
 bool WiFiOps::begin(bool skip_admin) {
@@ -4987,91 +4916,24 @@ bool WiFiOps::begin(bool skip_admin) {
   corePopularity.reset(scan_channels, NUM_SCAN_CHANNELS);
 
   if (!skip_admin) {
-    // Init WiFi
-    this->initWiFi();
-
-    // Run Admin stuff and wait for clients first
-    bool connected = this->tryConnectToWiFi();
-
-    this->connected_as_client = connected;
-
-    if (!connected) {
-      delay(1000);
-      this->startAccessPoint();
+#if C_BTN >= 0
+    attachInterrupt(C_BTN, onAdminSelect, C_PULL ? FALLING : RISING);
+    if (digitalRead(C_BTN) == (C_PULL ? LOW : HIGH)) adminSelectPressed = true;
+    display.adminExitHint = true;
+    display.clearScreen();
+#endif
+    if (!adminSelectPressed) runStartupAdmin();
+#if C_BTN >= 0
+    detachInterrupt(C_BTN);
+    if (adminSelectPressed) {
+      // Consume a held Select so it cannot activate a menu after startup.
+      c_btn.justPressed();
+      Logger::log(GUD_MSG, "Select: leaving admin mode");
     }
-
-    /*if (connected) {
-      Logger::log(STD_MSG, "Attempting upload...");
-      this->backendUpload("/wardrive_0.log");
-    }*/
-
-    this->serveConfigPage();
-
-    this->serving = true;
-
-    this->last_web_client_activity = millis();
-
-    // Run AP loop
-    if (!connected) {
-      if (this->monitorAP()) {
-        while (true) {
-          server.handleClient();
-
-          AdminSerialAction action = pollAdminSerialAction();
-          if (action != AdminSerialAction::NONE) {
-            if (action == AdminSerialAction::CORE) {
-              if (!requestRole(CORE_MODE)) {
-                Logger::log(WARN_MSG, "Mode request busy; admin remains active");
-                continue;
-              }
-            }
-            Logger::log(GUD_MSG, "Serial command: leaving admin mode");
-            this->shutdownAccessPoint();
-            break;
-          }
-
-          static bool wasConnected = WiFi.softAPgetStationNum() > 0;
-          bool nowConnected = WiFi.softAPgetStationNum() > 0;
-
-          if (wasConnected && !nowConnected) {
-            Logger::log(STD_MSG, "Client disconnected.");
-            this->shutdownAccessPoint();
-            break;
-          }
-
-          wasConnected = nowConnected;
-        }
-      }
-    } else { // Or run web server loop
-      this->last_timer = millis();
-
-      while (this->serving) {
-        server.handleClient();
-        battery.main(millis());
-
-        AdminSerialAction action = pollAdminSerialAction();
-        if (action != AdminSerialAction::NONE) {
-          if (action == AdminSerialAction::CORE) {
-            if (!requestRole(CORE_MODE)) {
-              Logger::log(WARN_MSG, "Mode request busy; admin remains active");
-              continue;
-            }
-          }
-          Logger::log(GUD_MSG, "Serial command: leaving admin mode");
-          this->shutdownAccessPoint(false);
-          break;
-        }
-
-        // Stay connected until K1T actually disappears — no inactivity
-        // timeout when connected as a client to a known WLAN.
-        if (WiFi.status() != WL_CONNECTED) {
-          Logger::log(WARN_MSG, "WiFi connection lost — resuming wardriving...");
-          this->shutdownAccessPoint(false);
-          break;
-        }
-      }
-    }
-
+    adminSelectPressed = false;
+    display.adminExitHint = false;
+    display.clearScreen();
+#endif
     this->connected_as_client = false;
 
     WiFi.mode(WIFI_OFF); // Preserve stored SDK credentials on admin exit.

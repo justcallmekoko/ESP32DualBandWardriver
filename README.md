@@ -138,7 +138,7 @@ SD card updates remain supported when a browser and direct USB connection are no
 ### Booting
 When powered on, the C5 Wardriver attempts to connect to WiFi using saved credentials. If no credentials are saved or the network is unavailable, it starts its admin access point. Its default SSID and password are both `c5wardriver`; both can be changed in Admin settings. The AP remains active for 60 seconds if no clients connect, or until all clients disconnect.
 
-If the device connects to a saved WiFi network, the web UI remains available indefinitely — it will stay connected until the network disappears. You can skip the admin phase entirely by holding `SELECT` when the boot logo appears.
+If the device connects to a saved WiFi network, the web UI remains available indefinitely — it will stay connected until the network disappears. On the JCMK C5 Wardriver, press `SELECT` at any time during admin startup to continue in the configured mode. This works while joining WiFi, hosting the admin AP, or connected to a saved network. Holding `SELECT` at the boot logo also skips admin.
 
 ### Initial Setup
 On first boot, connect to the `c5wardriver` access point and navigate to `http://192.168.4.1`. From the web UI you can configure:
@@ -178,7 +178,7 @@ The on-device **Nodes** menu is available from the file/menu screen. In Core mod
 | -------- | -------- |
 | `UP`     | Cycle display mode forward |
 | `DOWN`   | Cycle display mode backward |
-| `SELECT` | Hold at boot logo to skip admin phase |
+| `SELECT` | Press during admin startup to exit, or hold at the boot logo to skip it |
 
 ### Uploads
 Log files can be uploaded to WiGLE and WDGWars directly from the web UI or automatically via dock mode. Select a log file from the file list and choose Upload — options are WiGLE, WDGWars, or Both.
