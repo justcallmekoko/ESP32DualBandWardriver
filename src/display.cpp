@@ -62,6 +62,15 @@ void Display::ctrlBacklight(bool on) {
 
 void Display::clearScreen() {
   tft->fillScreen(ST77XX_BLACK);
+#if C_BTN >= 0
+  if (adminExitHint) {
+    // Keep the last row visible without moving the caller's text cursor.
+    constexpr char hint[] = "Press SELECT to exit admin";
+    static_assert((sizeof(hint) - 1) * 6 <= TFT_WIDTH);
+    for (size_t i = 0; i < sizeof(hint) - 1; ++i)
+      tft->drawChar(i * 6, TFT_HEIGHT - SMALL_CHAR_HEIGHT, hint[i], ST77XX_WHITE, ST77XX_BLACK, 1);
+  }
+#endif
 }
 
 void Display::main(uint32_t currentTime) {
