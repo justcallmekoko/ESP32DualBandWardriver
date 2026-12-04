@@ -132,6 +132,7 @@ class WiFiOps
     uint32_t roleRequestStartedAt = 0, roleRequestLastAt = 0;
     void serviceRoleRequest();
     bool sendCsvUpload(const String& path, bool wigle);
+    bool runCsvUpload(const String& path, bool wigle);
 
     wifi_country_t country = {
       .cc = "PH",

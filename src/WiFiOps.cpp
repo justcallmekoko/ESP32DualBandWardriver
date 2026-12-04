@@ -3982,6 +3982,35 @@ bool WiFiOps::wigleUpload(String path) { return sendCsvUpload(path, true); }
 bool WiFiOps::wdgwarsUpload(String path) { return sendCsvUpload(path, false); }
 
 bool WiFiOps::sendCsvUpload(const String& path, bool wigle) {
+  // The ROM deflater alone can exhaust Arduino's 8 KiB loop stack. Reserve
+  // the larger stack only during an upload, including its TLS write callbacks.
+  StaticSemaphore_t completion;
+  struct Upload {
+    WiFiOps& wifi;
+    const String& path;
+    bool wigle;
+    bool ok;
+    SemaphoreHandle_t done;
+  } job{*this, path, wigle, false, xSemaphoreCreateBinaryStatic(&completion)};
+
+  auto run = [](void* arg) {
+    auto& upload = *static_cast<Upload*>(arg);
+    upload.ok = upload.wifi.runCsvUpload(upload.path, upload.wigle);
+    xSemaphoreGive(upload.done);
+    vTaskDelete(nullptr);
+  };
+  if (xTaskCreate(run, "csvUpload", 16 * 1024, &job, 1, nullptr) != pdPASS) {
+    display.clearScreen();
+    display.drawCenteredText("Upload needs more RAM", true);
+    return false;
+  }
+  // The caller retains exclusive use of the SD file, screen and network client
+  // for this synchronous operation until the upload task has finished with them.
+  xSemaphoreTake(job.done, portMAX_DELAY);
+  return job.ok;
+}
+
+bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
   const char* host = wigle ? "api.wigle.net" : "wdgwars.pl";
   const char* endpoint = wigle ? "/api/v2/file/upload" : "/api/v2/upload-csv";
   display.clearScreen();
