@@ -4000,8 +4000,7 @@ bool WiFiOps::sendCsvUpload(const String& path, bool wigle) {
     vTaskDelete(nullptr);
   };
   if (xTaskCreate(run, "csvUpload", 16 * 1024, &job, 1, nullptr) != pdPASS) {
-    display.clearScreen();
-    display.drawCenteredText("Upload needs more RAM", true);
+    uploadResult[wigle ? WIGLE_UPLOAD : WDG_UPLOAD] = "Low memory";
     return false;
   }
   // The caller retains exclusive use of the SD file, screen and network client
@@ -4011,20 +4010,22 @@ bool WiFiOps::sendCsvUpload(const String& path, bool wigle) {
 }
 
 bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
+  String& resultText = uploadResult[wigle ? WIGLE_UPLOAD : WDG_UPLOAD];
+  auto fail = [&](const char* reason) { resultText = reason; return false; };
   const char* host = wigle ? "api.wigle.net" : "wdgwars.pl";
   const char* endpoint = wigle ? "/api/v2/file/upload" : "/api/v2/upload-csv";
   display.clearScreen();
   display.drawCenteredText(wigle ? "WiGLE upload..." : "WDG upload...", true);
   File file = SD.open(path, FILE_READ);
-  if (!file || file.isDirectory()) { display.drawCenteredText("Log unavailable", true); return false; }
+  if (!file || file.isDirectory()) { return fail("SD open failed"); }
   String authorization;
   if (wigle) {
     String user = settings.loadSetting<String>("wu"), token = settings.loadSetting<String>("wt");
-    if (user.isEmpty() || token.isEmpty()) { display.drawCenteredText("No WiGLE creds", true); return false; }
+    if (user.isEmpty() || token.isEmpty()) { return fail("Missing credentials"); }
     authorization = "Authorization: Basic " + utils.base64Encode(user + ":" + token);
   } else {
     String key = settings.loadSetting<String>(WDG_KEY_NAME);
-    if (key.isEmpty()) { display.drawCenteredText("No WDG API key", true); return false; }
+    if (key.isEmpty()) { return fail("Missing API key"); }
     authorization = "X-API-Key: " + key;
   }
 
@@ -4037,12 +4038,12 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
   bool gz = false;
   if (encoder && rawSize) {
     auto count = [&](const uint8_t*, size_t n) { compressed += n; return true; };
-    if (!gzipCsv(*encoder, rawSize, read, count, originalCrc)) return false;
+    if (!gzipCsv(*encoder, rawSize, read, count, originalCrc)) return fail("SD/gzip failed");
     gz = compressed < rawSize;
   }
   const String boundary = "----ESP32BOUNDARY";
   for (;;) {
-    if (!file.seek(0) || file.size() != rawSize) return false;
+    if (!file.seek(0) || file.size() != rawSize) return fail("SD file changed");
     String name = path.substring(path.lastIndexOf('/') + 1);
     if (gz) {
       if (name.endsWith(".log")) name.remove(name.length() - 4);
@@ -4062,7 +4063,7 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
                     "\r\nContent-Length: " + String((unsigned long long)length) + "\r\n\r\n";
 
     client->setInsecure(); // Same TLS policy as the existing upload clients.
-    if (!client->connect(host, 443)) { display.drawCenteredText("Connect failed", true); return false; }
+    if (!client->connect(host, 443)) { return fail("Connect failed"); }
     Serial.printf("UPLOAD %s %s source=%lu payload=%lu\n", host, gz ? "gzip" : "plain",
                   (unsigned long)rawSize, (unsigned long)body);
     bool ok = sendUploadText(*client,header) && sendUploadText(*client,pre);
@@ -4089,7 +4090,7 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
       }
     }
     ok = ok && sent == body && sendUploadText(*client,post);
-    if (!ok) { client->stop(); display.drawCenteredText("Send failed", true); return false; }
+    if (!ok) { client->stop(); return fail("Send failed"); }
 
     // Request HTTP/1.0 with connection close. Bound both reply memory and time.
     String response;
@@ -4120,7 +4121,15 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
     bool parsed = !deserializeJson(result, payload.c_str(), DeserializationOption::Filter(filter));
     ok = separator >= 0 && status >= 200 && status < 300 &&
          ((!wigle && status == 202) || (parsed && result[wigle ? "success" : "ok"].as<bool>()));
-    display.drawCenteredText(ok ? "Upload OK" : "Upload failed", true);
+    if (ok) resultText = "OK";
+    else if (!status) resultText = "No HTTP reply";
+    else if (status == 401) resultText = "401 credentials";
+    else if (status == 403) resultText = "403 forbidden";
+    else if (status == 429) resultText = "429 rate limited";
+    else if (status >= 200 && status < 300) resultText = String(status) + " unconfirmed";
+    else resultText = String("HTTP ") + status;
+    Serial.printf("UPLOAD result service=%s encoding=%s http=%d confirmed=%u\n",
+                  wigle ? "WiGLE" : "WDG", gz ? "gzip" : "plain", status, unsigned(ok));
     return ok;
   }
 }
@@ -4163,6 +4172,8 @@ bool WiFiOps::uploadFile(String filePath, bool retry, uint8_t upload_type) {
   bool wigle_already = !retry && this->sidecarExists(filePath, "wigle");
   bool wdg_already   = !retry && this->sidecarExists(filePath, "wdg");
 
+  uploadResult[WIGLE_UPLOAD] = wigle_already ? "Already uploaded" : "";
+  uploadResult[WDG_UPLOAD] = wdg_already ? "Already uploaded" : "";
   bool wigle_ok = wigle_already;
   bool wdg_ok   = wdg_already;
 
@@ -4196,14 +4207,19 @@ bool WiFiOps::uploadFile(String filePath, bool retry, uint8_t upload_type) {
     }
   }
 
-  if (upload_type == WIGLE_UPLOAD)
-    return wigle_ok;
-  else if (upload_type == WDG_UPLOAD)
-    return wdg_ok;
-  else if (upload_type == BOTH_UPLOAD)
-    return wigle_ok && wdg_ok;
-  
-  return false;
+  display.clearScreen();
+  display.tft->setTextSize(1);
+  display.tft->setTextColor(ST77XX_WHITE, ST77XX_BLACK);
+  display.tft->setCursor(0, 24);
+  for (uint8_t service : {WIGLE_UPLOAD, WDG_UPLOAD}) {
+    if (upload_type != BOTH_UPLOAD && upload_type != service) continue;
+    const String line = String(service == WIGLE_UPLOAD ? "WiGLE: " : "WDG: ") + uploadResult[service];
+    display.tft->println(line);
+    Logger::log(STD_MSG, "[UPLOAD] " + line);
+  }
+  if (upload_type == WIGLE_UPLOAD) return wigle_ok;
+  if (upload_type == WDG_UPLOAD) return wdg_ok;
+  return upload_type == BOTH_UPLOAD && wigle_ok && wdg_ok;
 }
 
 // Scan the SD card root for all .log files that are missing at least
@@ -4752,31 +4768,11 @@ void WiFiOps::serveConfigPage() {
     String svc   = server.hasArg("svc")   ? server.arg("svc")   : "both";
     bool   retry = server.hasArg("retry") && server.arg("retry") == "1";
 
-    bool wigle_ok = true;
-    bool wdg_ok   = true;
-
-    if (svc == "wigle") {
-      bool already = !retry && this->sidecarExists(filePath, "wigle");
-      if (!already) {
-        wigle_ok = this->wigleUpload(filePath);
-        if (wigle_ok) this->writeSidecar(filePath, "wigle");
-      }
-    } else if (svc == "wdg") {
-      bool already = !retry && this->sidecarExists(filePath, "wdg");
-      if (!already) {
-        wdg_ok = this->wdgwarsUpload(filePath);
-        if (wdg_ok) this->writeSidecar(filePath, "wdg");
-      }
-    } else {
-      // both
-      bool ok = this->uploadFile(filePath, retry, BOTH_UPLOAD);
-      wigle_ok = ok;
-      wdg_ok   = ok;
-    }
-
-    String result = "<html><body><h3>Upload result for " + filePath + "</h3>";
-    result += "WiGLE: " + String(wigle_ok ? "&#10003; OK" : "&#10007; Failed") + "<br>";
-    result += "WDG Wars: " + String(wdg_ok  ? "&#10003; OK" : "&#10007; Failed") + "<br><br>";
+    uint8_t service = svc == "wigle" ? WIGLE_UPLOAD : svc == "wdg" ? WDG_UPLOAD : BOTH_UPLOAD;
+    uploadFile(filePath, retry, service);
+    String result = "<html><body><h3>Upload result</h3>";
+    if (service != WDG_UPLOAD) result += "WiGLE: " + uploadResult[WIGLE_UPLOAD] + "<br>";
+    if (service != WIGLE_UPLOAD) result += "WDG Wars: " + uploadResult[WDG_UPLOAD] + "<br><br>";
     result += "<a href=\"/\">Back</a></body></html>";
 
     server.send(200, "text/html", result);
