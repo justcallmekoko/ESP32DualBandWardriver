@@ -3962,22 +3962,6 @@ void WiFiOps::startAccessPoint() {
   display.tft->println(WiFi.softAPIP().toString());
 }
 
-namespace {
-bool sendUploadBytes(WiFiClientSecure& socket, const uint8_t* bytes, size_t length) {
-  while (length) {
-    size_t sent = socket.write(bytes, std::min(length, size_t(4096)));
-    if (!sent || sent > length) return false;
-    bytes += sent;
-    length -= sent;
-  }
-  return true;
-}
-
-bool sendUploadText(WiFiClientSecure& socket, const String& text) {
-  return sendUploadBytes(socket, (const uint8_t*)text.c_str(), text.length());
-}
-}
-
 bool WiFiOps::wigleUpload(String path) { return sendCsvUpload(path, true); }
 bool WiFiOps::wdgwarsUpload(String path) { return sendCsvUpload(path, false); }
 
@@ -4041,6 +4025,23 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
     if (!gzipCsv(*encoder, rawSize, read, count, originalCrc)) return fail("SD/gzip failed");
     gz = compressed < rawSize;
   }
+  // Larger back-to-back writes stalled on the tested WiGLE connection.
+  // WDG Wars accepted an uninterrupted stream using the SDK's 4 KiB writes.
+  const size_t writeLimit = wigle ? 768 : 4096;
+  auto sendBytes = [&](const uint8_t* bytes, size_t length) {
+    while (length) {
+      const size_t count = std::min(length, writeLimit);
+      const size_t written = client->write(bytes, count);
+      if (!written || written > count) return false;
+      bytes += written;
+      length -= written;
+      if (wigle) delay(25);
+    }
+    return true;
+  };
+  auto sendText = [&](const String& text) {
+    return sendBytes(reinterpret_cast<const uint8_t*>(text.c_str()), text.length());
+  };
   const String boundary = "----ESP32BOUNDARY";
   for (;;) {
     if (!file.seek(0) || file.size() != rawSize) return fail("SD file changed");
@@ -4063,14 +4064,19 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
                     "\r\nContent-Length: " + String((unsigned long long)length) + "\r\n\r\n";
 
     client->setInsecure(); // Same TLS policy as the existing upload clients.
-    if (!client->connect(host, 443)) { return fail("Connect failed"); }
+    if (!client->connect(host, 443)) {
+      // Retry a transient connection failure before any file bytes have been sent.
+      client->stop();
+      delay(300);
+      if (!client->connect(host, 443)) return fail("Connect failed");
+    }
     Serial.printf("UPLOAD %s %s source=%lu payload=%lu\n", host, gz ? "gzip" : "plain",
                   (unsigned long)rawSize, (unsigned long)body);
-    bool ok = sendUploadText(*client,header) && sendUploadText(*client,pre);
+    bool ok = sendText(header) && sendText(pre);
     uint32_t sent = 0;
     int lastPercent = -1;
     auto send = [&](const uint8_t* data, size_t n) {
-      if (n > body - sent || !sendUploadBytes(*client,data,n)) return false;
+      if (n > body - sent || !sendBytes(data,n)) return false;
       sent += n;
       int percent = body ? int(uint64_t(sent) * 100 / body) : 100;
       if (percent != lastPercent) {
@@ -4089,7 +4095,7 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
         ok = n && n <= sizeof(block) && send(block,n);
       }
     }
-    ok = ok && sent == body && sendUploadText(*client,post);
+    ok = ok && sent == body && sendText(post);
     if (!ok) { client->stop(); return fail("Send failed"); }
 
     // Request HTTP/1.0 with connection close. Bound both reply memory and time.
