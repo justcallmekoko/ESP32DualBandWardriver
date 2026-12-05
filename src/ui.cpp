@@ -215,7 +215,7 @@ void UI::begin() {
       for (int i = 0; i < sd_obj.sd_files->size(); i++) {
         if (sd_obj.sd_files->get(i).startsWith("wardrive_") || sd_obj.sd_files->get(i).startsWith("wigle-")) {
           Logger::log(STD_MSG, "Uploading " + sd_obj.sd_files->get(i) + "...");
-          wifi_ops.uploadFile("/" + sd_obj.sd_files->get(i), true, BOTH_UPLOAD);
+          wifi_ops.uploadFile("/" + sd_obj.sd_files->get(i), false, BOTH_UPLOAD);
         }
       }
     }
@@ -282,7 +282,7 @@ void UI::begin() {
   this->addNodes(&upload_menu, "Both", ST77XX_WHITE, NULL, 0, [this]() {
     if (wifi_ops.tryConnectToWiFi()) {
       delay(1000);
-      wifi_ops.uploadFile("/" + sd_obj.selected_file_name, true, BOTH_UPLOAD);
+      wifi_ops.uploadFile("/" + sd_obj.selected_file_name, false, BOTH_UPLOAD);
     }
     wifi_ops.deinitWiFi();
     delay(10);
