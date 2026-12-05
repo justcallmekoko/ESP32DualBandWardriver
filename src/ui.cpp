@@ -181,13 +181,7 @@ void UI::begin() {
       for (int i = 0; i < sd_obj.sd_files->size(); i++) {
         if (sd_obj.sd_files->get(i).startsWith("wardrive_") || sd_obj.sd_files->get(i).startsWith("wigle-")) {
           Logger::log(STD_MSG, "Uploading " + sd_obj.sd_files->get(i) + "...");
-          if (wifi_ops.uploadFile("/" + sd_obj.sd_files->get(i), true, WIGLE_UPLOAD)) {
-            display.clearScreen();
-            display.drawCenteredText("WiGLE OK", true);
-          } else {
-            display.clearScreen();
-            display.drawCenteredText("WiGLE failed", true);
-          }
+          wifi_ops.uploadFile("/" + sd_obj.sd_files->get(i), true, WIGLE_UPLOAD);
         }
       }
     }
@@ -204,13 +198,7 @@ void UI::begin() {
       for (int i = 0; i < sd_obj.sd_files->size(); i++) {
         if (sd_obj.sd_files->get(i).startsWith("wardrive_") || sd_obj.sd_files->get(i).startsWith("wigle-")) {
           Logger::log(STD_MSG, "Uploading " + sd_obj.sd_files->get(i) + "...");
-          if (wifi_ops.uploadFile("/" + sd_obj.sd_files->get(i), true, WDG_UPLOAD)) {
-            display.clearScreen();
-            display.drawCenteredText("WDG OK", true);
-          } else {
-            display.clearScreen();
-            display.drawCenteredText("WDG failed", true);
-          }
+          wifi_ops.uploadFile("/" + sd_obj.sd_files->get(i), true, WDG_UPLOAD);
         }
       }
     }
@@ -227,13 +215,7 @@ void UI::begin() {
       for (int i = 0; i < sd_obj.sd_files->size(); i++) {
         if (sd_obj.sd_files->get(i).startsWith("wardrive_") || sd_obj.sd_files->get(i).startsWith("wigle-")) {
           Logger::log(STD_MSG, "Uploading " + sd_obj.sd_files->get(i) + "...");
-          if (wifi_ops.uploadFile("/" + sd_obj.sd_files->get(i), true, BOTH_UPLOAD)) {
-            display.clearScreen();
-            display.drawCenteredText("Upload OK", true);
-          } else {
-            display.clearScreen();
-            display.drawCenteredText("Upload failed", true);
-          }
+          wifi_ops.uploadFile("/" + sd_obj.sd_files->get(i), true, BOTH_UPLOAD);
         }
       }
     }
@@ -278,13 +260,7 @@ void UI::begin() {
   this->addNodes(&upload_menu, "WiGLE", ST77XX_WHITE, NULL, 0, [this]() {
     if (wifi_ops.tryConnectToWiFi()) {
       delay(1000);
-      if (wifi_ops.uploadFile("/" + sd_obj.selected_file_name, true, WIGLE_UPLOAD)) {
-        display.clearScreen();
-        display.drawCenteredText("WiGLE OK", true);
-      } else {
-        display.clearScreen();
-        display.drawCenteredText("WiGLE failed", true);
-      }
+      wifi_ops.uploadFile("/" + sd_obj.selected_file_name, true, WIGLE_UPLOAD);
     }
     wifi_ops.deinitWiFi();
     delay(10);
@@ -295,13 +271,7 @@ void UI::begin() {
   this->addNodes(&upload_menu, "WDGWars", ST77XX_WHITE, NULL, 0, [this]() {
     if (wifi_ops.tryConnectToWiFi()) {
       delay(1000);
-      if (wifi_ops.uploadFile("/" + sd_obj.selected_file_name, true, WDG_UPLOAD)) {
-        display.clearScreen();
-        display.drawCenteredText("WDG OK", true);
-      } else {
-        display.clearScreen();
-        display.drawCenteredText("WDG failed", true);
-      }
+      wifi_ops.uploadFile("/" + sd_obj.selected_file_name, true, WDG_UPLOAD);
     }
     wifi_ops.deinitWiFi();
     delay(10);
@@ -312,13 +282,7 @@ void UI::begin() {
   this->addNodes(&upload_menu, "Both", ST77XX_WHITE, NULL, 0, [this]() {
     if (wifi_ops.tryConnectToWiFi()) {
       delay(1000);
-      if (wifi_ops.uploadFile("/" + sd_obj.selected_file_name, true, BOTH_UPLOAD)) {
-        display.clearScreen();
-        display.drawCenteredText("Upload OK", true);
-      } else {
-        display.clearScreen();
-        display.drawCenteredText("Upload failed", true);
-      }
+      wifi_ops.uploadFile("/" + sd_obj.selected_file_name, true, BOTH_UPLOAD);
     }
     wifi_ops.deinitWiFi();
     delay(10);
