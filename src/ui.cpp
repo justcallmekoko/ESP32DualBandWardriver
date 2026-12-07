@@ -925,18 +925,13 @@ void UI::main(uint32_t currentTime) {
   struct BannerOnExit { ~BannerOnExit() { Bench::banner(); } } bannerOnExit;
 #endif
 
-  // Handle dock departure display reset
-  extern bool g_force_display_redraw;
-  if (g_force_display_redraw) {
-    this->last_stat_display_mode = 255;
-    this->lastUpdateTime         = 0;
-    g_force_display_redraw       = false;
-    display.tft->fillScreen(ST77XX_BLACK);
-  }
-
-  // Don't draw stats while docked — dock mode manages its own display
+  // The dock owns the screen until departure.
   if (wifi_ops.isDocked())
     return;
+
+  extern bool g_force_display_redraw;
+  bool redraw = g_force_display_redraw;
+  g_force_display_redraw = false;
 
   // Role changes can originate from the web/admin path as well as this menu.
   // Keep the notification nonblocking and never reveal it in incognito mode.
@@ -960,10 +955,7 @@ void UI::main(uint32_t currentTime) {
     if (roleNoticeActive) {
       if (uint32_t(currentTime - roleNoticeAt) < 2000) return;
       roleNoticeActive = false;
-      this->last_stat_display_mode = 255;
-      this->lastUpdateTime = 0;
-      display.clearScreen();
-      if (this->stat_display_mode == SD_FILES) this->drawCurrentMenu();
+      redraw = true;
     }
   }
 
@@ -1034,7 +1026,7 @@ void UI::main(uint32_t currentTime) {
         wifi_ops.getCurrentBLECount(),
         gps.getNumSats(),
         battery.getBatteryLevel(),
-        false
+        redraw
       );
     }
     // ---- Screen 2: original stats ----
@@ -1046,12 +1038,12 @@ void UI::main(uint32_t currentTime) {
         wifi_ops.getCurrent5gCount(),
         wifi_ops.getCurrentBLECount(),
         gps.getNumSats(),
-        battery.getBatteryLevel()
+        battery.getBatteryLevel(), redraw
       );
     }
     // ---- Screen 3: channel popularity ----
     else if (this->stat_display_mode == CHANNEL_POPULARITY) {
-      this->drawChannelPopularity(currentTime);
+      this->drawChannelPopularity(currentTime, redraw);
     }
 
     // ---- Button handling — debounced at 300ms ----
@@ -1103,6 +1095,7 @@ void UI::main(uint32_t currentTime) {
     #endif
 
   } else if (this->stat_display_mode == SD_FILES) {
+    if (redraw) this->drawCurrentMenu();
     this->serviceSDFileMenu();
     if (this->current_menu == &nodes_menu &&
         currentTime - this->nodes_menu_last_refresh_ms >= 1000) {
