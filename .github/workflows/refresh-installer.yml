@@ -1,0 +1,24 @@
+name: Notify firmware installer
+
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  refresh:
+    if: >-
+      github.repository == 'justcallmekoko/ESP32DualBandWardriver' &&
+      (
+          github.event_name == 'workflow_dispatch' ||
+          (!github.event.release.draft && (github.event.action == 'edited' || !github.event.release.prerelease))
+        )
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Request validated catalog refresh
+        env:
+          GH_TOKEN: ${{ secrets.INSTALLER_REFRESH_TOKEN }}
+        run: gh workflow run release-poll.yml --repo justcallmekoko/C5WardriverInstaller --ref main
