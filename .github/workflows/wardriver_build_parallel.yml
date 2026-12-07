@@ -161,6 +161,11 @@ jobs:
           ref: v6.18.2
           path: CustomArduinoJson
           
+      - name: Test first boot and settings preservation
+        run: |
+          python3 tools/test_settings_startup.py
+          python3 tools/test_settings_first_boot.py --arduinojson CustomArduinoJson/src
+
       - name: Install LinkedList
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

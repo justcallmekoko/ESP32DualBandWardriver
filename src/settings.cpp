@@ -1,18 +1,41 @@
 #include "settings.h"
 #include "SettingsCommit.h"
+#include <esp_partition.h>
 
 String Settings::getSettingsString() {
   return this->json_settings_string;
 }
 
-bool Settings::begin() {
-  // A failed mount is not permission to erase the user's configuration.
-  if(!SPIFFS.begin(false)){
-    Logger::log(WARN_MSG, "Settings SPIFFS Mount Failed");
-    return false;
-  }
+#ifndef C5_BENCH_MODE
+static bool settingsPartitionErased() {
+  // SPIFFS.begin() mounts the first data/SPIFFS partition when no label is supplied.
+  const esp_partition_t* partition = esp_partition_find_first(
+      ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, nullptr);
+  if (!partition || !partition->size || partition->encrypted) return false;
 
-  return loadWithBackup(SPIFFS, WIFI_CONFIG);
+  uint8_t bytes[512];
+  for (size_t offset = 0; offset < partition->size;) {
+    const size_t remaining = partition->size - offset;
+    const size_t count = remaining < sizeof(bytes) ? remaining : sizeof(bytes);
+    if (esp_partition_read_raw(partition, offset, bytes, count) != ESP_OK) return false;
+    for (size_t i = 0; i < count; ++i)
+      if (bytes[i] != 0xff) return false;
+    offset += count;
+  }
+  return true;
+}
+#endif
+
+bool Settings::begin() {
+  if (SPIFFS.begin(false)) return loadWithBackup(SPIFFS, WIFI_CONFIG);
+
+#ifndef C5_BENCH_MODE
+  if (settingsPartitionErased() && SPIFFS.format() && SPIFFS.begin(false)) {
+    return writeFactoryDefaults(SPIFFS);
+  }
+#endif
+  Logger::log(WARN_MSG, "Settings SPIFFS mount or initialization failed");
+  return false;
 }
 
 bool Settings::loadWithBackup(fs::FS& fs, const char* path) {
@@ -163,38 +186,6 @@ void Settings::debugStartupTest(fs::FS& fs) {
 }
 #endif
 
-void Settings::wipeSPIFFS() {
-#ifdef C5_BENCH_MODE
-  return;
-#endif
-  Logger::log(WARN_MSG, "[SPIFFS] Wiping filesystem...");
-
-  File root = SPIFFS.open("/");
-  if (!root || !root.isDirectory()) {
-    Logger::log(WARN_MSG, "[SPIFFS] Failed to open root");
-    return;
-  }
-
-  File file = root.openNextFile();
-  while (file) {
-    String path = String(file.name());
-
-    Logger::log(WARN_MSG, "[SPIFFS] Deleting: " + (String)path);
-
-    file.close();  // MUST close before removing
-
-    if (SPIFFS.remove("/" + path)) {
-      Logger::log(WARN_MSG, "  -> Deleted");
-    } else {
-      Logger::log(WARN_MSG, "  -> Delete failed");
-    }
-
-    file = root.openNextFile();
-  }
-
-  Logger::log(WARN_MSG, "[SPIFFS] Wipe complete.");
-}
-
 template <typename T>
 T Settings::loadSettingMin(String name) {}
 
@@ -260,7 +251,7 @@ int Settings::loadSetting<int>(String key) {
   }
 
   Logger::log(WARN_MSG, "Did not find setting named " + (String)key + ". Creating...");
-  if (this->createDefaultSettings(SPIFFS, true, json["Settings"].size(), "Int", key))
+  if (this->appendDefaultSetting(SPIFFS, json["Settings"].size(), "Int", key))
     return 1;
 
   return 0;
@@ -286,7 +277,7 @@ String Settings::loadSetting<String>(String key) {
   }
 
   Logger::log(WARN_MSG, "Did not find setting named " + (String)key + ". Creating...");
-  if (this->createDefaultSettings(SPIFFS, true, json["Settings"].size(), "String", key))
+  if (this->appendDefaultSetting(SPIFFS, json["Settings"].size(), "String", key))
     return "";
 
   return "";
@@ -307,7 +298,7 @@ bool Settings::loadSetting<bool>(String key) {
   }
 
   Logger::log(WARN_MSG, "Did not find setting named " + (String)key + ". Creating...");
-  if (this->createDefaultSettings(SPIFFS, true, json["Settings"].size(), "bool", key))
+  if (this->appendDefaultSetting(SPIFFS, json["Settings"].size(), "bool", key))
     return true;
 
   return false;
@@ -381,7 +372,7 @@ bool Settings::saveSetting<bool>(String key, bool value) {
 
   if (!found) {
     Logger::log(WARN_MSG, "Did not find setting named " + (String)key + ". Creating...");
-    if (this->createDefaultSettings(SPIFFS, true, json["Settings"].size(), "bool", key))
+    if (this->appendDefaultSetting(SPIFFS, json["Settings"].size(), "bool", key))
       return true;
   }
 
@@ -436,7 +427,7 @@ bool Settings::saveSetting<bool>(String key, int value, bool is_int) {
 
   if (!found) {
     Logger::log(WARN_MSG, "Did not find setting named " + (String)key + ". Creating...");
-    if (this->createDefaultSettings(SPIFFS, true, json["Settings"].size(), "bool", key))
+    if (this->appendDefaultSetting(SPIFFS, json["Settings"].size(), "bool", key))
       return true;
   }
   return false;
@@ -490,7 +481,7 @@ bool Settings::saveSetting<bool>(String key, String value) {
 
   if (!found) {
     Logger::log(WARN_MSG, "Did not find setting named " + (String)key + ". Creating...");
-    if (this->createDefaultSettings(SPIFFS, true, json["Settings"].size(), "bool", key))
+    if (this->appendDefaultSetting(SPIFFS, json["Settings"].size(), "bool", key))
       return true;
   }
   return false;
@@ -589,27 +580,11 @@ void Settings::printJsonSettings(String json_string) {
   }
 }
 
-bool Settings::createDefaultSettings(fs::FS &fs, bool spec, uint8_t index, String typeStr, String name) {
-#ifdef C5_BENCH_MODE
-  // Bench controls are RAM-only; never rewrite saved configuration.
-  return false;
-#endif
-  Logger::log(STD_MSG, "Creating default settings file: settings.json");
-
-  if (!spec)
-    this->wipeSPIFFS();
-      
-  File settingsFile = fs.open(WIFI_CONFIG, FILE_WRITE);
-
-  if (!settingsFile) {
-    Logger::log(WARN_MSG, "Failed to create settings file");
-    return false;
-  }
-
-  String settings_string;
-
-  if (!spec) {
-
+#ifndef C5_BENCH_MODE
+bool Settings::writeFactoryDefaults(fs::FS& fs) {
+  const char* temporary = WIFI_CONFIG ".factory.tmp";
+  size_t length;
+  {
     DynamicJsonDocument jsonBuffer(SETTINGS_JSON_SIZE);
 
     jsonBuffer["Settings"][0]["name"] = "SavePCAP";
@@ -715,79 +690,86 @@ bool Settings::createDefaultSettings(fs::FS &fs, bool spec, uint8_t index, Strin
     jsonBuffer["Settings"][31]["range"]["min"] = "";
     jsonBuffer["Settings"][31]["range"]["max"] = "";
 
-    if (serializeJson(jsonBuffer, settings_string) == 0) {
+    if (jsonBuffer.overflowed()) return false;
+    File file = fs.open(temporary, FILE_WRITE);
+    if (!file) return false;
+    length = measureJson(jsonBuffer);
+    const bool complete = serializeJson(jsonBuffer, file) == length;
+    file.flush();
+    const bool written = complete && !file.getWriteError() && file.size() == length;
+    file.close();
+    if (!written) return false;
+  }
+  if (!loadFile(fs, temporary) || json_settings_string.length() != length)
+    return false;
+  return fs.rename(temporary, WIFI_CONFIG) && loadFile(fs, WIFI_CONFIG);
+}
+#endif
+
+bool Settings::appendDefaultSetting(fs::FS& fs, uint8_t index, String typeStr, String name) {
+#ifdef C5_BENCH_MODE
+  return false;
+#endif
+  File settingsFile = fs.open(WIFI_CONFIG, FILE_WRITE);
+  if (!settingsFile) return false;
+  String settings_string;
+  DynamicJsonDocument json(SETTINGS_JSON_SIZE); // ArduinoJson v6
+
+  if (deserializeJson(json, this->json_settings_string)) {
+    Logger::log(WARN_MSG, "Could not parse json to create new setting");
+    return false;
+  }
+
+  if (typeStr == "bool") {
+    Logger::log(WARN_MSG, "Creating bool setting...");
+    json["Settings"][index]["name"] = name;
+    json["Settings"][index]["type"] = typeStr;
+    json["Settings"][index]["value"] = false;
+    json["Settings"][index]["range"]["min"] = false;
+    json["Settings"][index]["range"]["max"] = true;
+
+    if (serializeJson(json, settings_string) == 0) {
       Logger::log(WARN_MSG, "Failed to write to string");
     }
-  }
 
-  else {
-    DynamicJsonDocument json(SETTINGS_JSON_SIZE); // ArduinoJson v6
-
-    if (deserializeJson(json, this->json_settings_string)) {
-      Logger::log(WARN_MSG, "Could not parse json to create new setting");
-      return false;
-    }
-
-    if (typeStr == "bool") {
-      Logger::log(WARN_MSG, "Creating bool setting...");
-      json["Settings"][index]["name"] = name;
-      json["Settings"][index]["type"] = typeStr;
-      json["Settings"][index]["value"] = false;
-      json["Settings"][index]["range"]["min"] = false;
-      json["Settings"][index]["range"]["max"] = true;
-
-      if (serializeJson(json, settings_string) == 0) {
-        Logger::log(WARN_MSG, "Failed to write to string");
-      }
-
-      if (serializeJson(json, settingsFile) == 0) {
-        Logger::log(WARN_MSG, "Failed to write to file");
-      }
-    }
-    else if (typeStr == "String") {
-      Logger::log(WARN_MSG, "Creating String setting...");
-      json["Settings"][index]["name"] = name;
-      json["Settings"][index]["type"] = typeStr;
-      json["Settings"][index]["value"] = "";
-      json["Settings"][index]["range"]["min"] = "";
-      json["Settings"][index]["range"]["max"] = "";
-
-      if (serializeJson(json, settings_string) == 0) {
-        Logger::log(WARN_MSG, "Failed to write to string");
-      }
-
-      if (serializeJson(json, settingsFile) == 0) {
-        Logger::log(WARN_MSG, "Failed to write to file");
-      }
-    }
-    else if (typeStr == "Int") {
-      Logger::log(WARN_MSG, "Creating Int setting...");
-      json["Settings"][index]["name"] = name;
-      json["Settings"][index]["type"] = typeStr;
-      json["Settings"][index]["value"] = 1;
-      json["Settings"][index]["range"]["min"] = 1;
-      json["Settings"][index]["range"]["max"] = 10;
-
-      if (serializeJson(json, settings_string) == 0) {
-        Logger::log(WARN_MSG, "Failed to write to string");
-      }
-
-      if (serializeJson(json, settingsFile) == 0) {
-        Logger::log(WARN_MSG, "Failed to write to file");
-      }
+    if (serializeJson(json, settingsFile) == 0) {
+      Logger::log(WARN_MSG, "Failed to write to file");
     }
   }
+  else if (typeStr == "String") {
+    Logger::log(WARN_MSG, "Creating String setting...");
+    json["Settings"][index]["name"] = name;
+    json["Settings"][index]["type"] = typeStr;
+    json["Settings"][index]["value"] = "";
+    json["Settings"][index]["range"]["min"] = "";
+    json["Settings"][index]["range"]["max"] = "";
 
-  // Close the file
+    if (serializeJson(json, settings_string) == 0) {
+      Logger::log(WARN_MSG, "Failed to write to string");
+    }
+
+    if (serializeJson(json, settingsFile) == 0) {
+      Logger::log(WARN_MSG, "Failed to write to file");
+    }
+  }
+  else if (typeStr == "Int") {
+    Logger::log(WARN_MSG, "Creating Int setting...");
+    json["Settings"][index]["name"] = name;
+    json["Settings"][index]["type"] = typeStr;
+    json["Settings"][index]["value"] = 1;
+    json["Settings"][index]["range"]["min"] = 1;
+    json["Settings"][index]["range"]["max"] = 10;
+
+    if (serializeJson(json, settings_string) == 0) {
+      Logger::log(WARN_MSG, "Failed to write to string");
+    }
+
+    if (serializeJson(json, settingsFile) == 0) {
+      Logger::log(WARN_MSG, "Failed to write to file");
+    }
+  }
   settingsFile.close();
-
-  if (settings_string != "") {
-    this->json_settings_string = settings_string;
-
-    if (!spec)
-      this->printJsonSettings(settings_string);
-  }
-
+  if (settings_string != "") this->json_settings_string = settings_string;
   return true;
 }
 

@@ -30,7 +30,7 @@
 #endif
 
 //// Firmware info stuff
-#define FIRMWARE_VERSION "v2.5.0"
+#define FIRMWARE_VERSION "v2.5.1"
 
 //// Role stuff
 #define SOLO
