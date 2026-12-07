@@ -3,15 +3,49 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include <map>
+#include <string>
+#define ARDUINOJSON_EMBEDDED_MODE 1
+#define ARDUINOJSON_ENABLE_STD_STRING 1
+#include <ArduinoJson.h>
+
+// CONFIG DEFINITIONS
+using String = std::string;
+const char* FILE_READ = "r";
+const char* FILE_WRITE = "w";
+std::map<std::string, std::string> files;
+struct File {
+  std::string* data;
+  size_t pos = 0;
+  bool shortWrite = false;
+  explicit operator bool() const { return data != nullptr; }
+  bool isDirectory() const { return false; }
+  void flush() {}
+  void close() {}
+  bool getWriteError() const { return shortWrite; }
+  size_t size() const { return data->size(); }
+  size_t write(const uint8_t* bytes, size_t n) {
+    if (shortWrite) return 0;
+    data->append(reinterpret_cast<const char*>(bytes), n);
+    return n;
+  }
+  size_t write(uint8_t b) { return write(&b, 1); }
+  int read() { return pos < size() ? uint8_t((*data)[pos++]) : -1; }
+  size_t readBytes(char* out, size_t n) {
+    size_t count = std::min(n, size() - pos);
+    memcpy(out, data->data() + pos, count);
+    pos += count;
+    return count;
+  }
+};
 
 constexpr int ESP_OK = 0, ESP_PARTITION_TYPE_DATA = 1, ESP_PARTITION_SUBTYPE_DATA_SPIFFS = 0x82;
 constexpr int WARN_MSG = 0;
-constexpr const char* WIFI_CONFIG = "/settings.json";
 struct Logger { static void log(int, const char*) {} };
 struct esp_partition_t { size_t size; bool encrypted; };
 esp_partition_t partition;
 std::vector<uint8_t> flash;
-bool present, readable, formatted, primary, backup, defaultsWritable;
+bool present, readable, formatted, defaultsWritable;
 unsigned formats, writes;
 const esp_partition_t* esp_partition_find_first(int type, int subtype, const char*) {
   assert(type == ESP_PARTITION_TYPE_DATA && subtype == ESP_PARTITION_SUBTYPE_DATA_SPIFFS);
@@ -24,6 +58,21 @@ int esp_partition_read_raw(const esp_partition_t*, size_t offset, void* data, si
   return ESP_OK;
 }
 struct Filesystem {
+  File open(const char* path, const char* mode) {
+    if (mode == FILE_WRITE) {
+      ++writes;
+      files[path].clear();
+      return {&files[path], 0, !defaultsWritable};
+    }
+    auto it = files.find(path);
+    return {it == files.end() ? nullptr : &it->second};
+  }
+  bool rename(const char* from, const char* to) {
+    if (!files.count(from) || files.count(to)) return false;
+    files[to] = files.at(from);
+    files.erase(from);
+    return true;
+  }
   bool begin(bool autoFormat) { assert(!autoFormat); return formatted; }
   bool format() {
     assert(std::all_of(flash.begin(), flash.end(), [](uint8_t b) { return b == 0xff; }));
@@ -32,10 +81,13 @@ struct Filesystem {
     return formatted = true;
   }
 } SPIFFS;
+namespace fs { using FS = Filesystem; }
 struct Settings {
+  String json_settings_string;
   bool begin();
-  bool loadWithBackup(Filesystem&, const char*) { return primary || backup; }
-  bool writeFactoryDefaults(Filesystem&) { ++writes; return primary = defaultsWritable; }
+  bool loadFile(Filesystem&, const char*);
+  bool loadWithBackup(Filesystem&, const char*);
+  bool writeFactoryDefaults(Filesystem&);
 };
 
 // PRODUCTION STARTUP
@@ -44,7 +96,8 @@ void resetFlash() {
   flash.assign(128 * 1024, 0xff);
   partition = {flash.size(), false};
   present = readable = defaultsWritable = true;
-  formatted = primary = backup = false;
+  formatted = false;
+  files.clear();
   formats = writes = 0;
 }
 int main() {
@@ -53,8 +106,11 @@ int main() {
 #ifdef C5_BENCH_MODE
   assert(!s.begin() && !formats && !writes);
 #else
-  assert(s.begin() && formats == 1 && writes == 1);
-  assert(s.begin() && formats == 1 && writes == 1);
+  assert(s.begin() && formats == 1 && writes == 1 && files.size() == 1);
+  const auto original = files.at(WIFI_CONFIG);
+  assert(original == s.json_settings_string && original.find("t_ssid") != String::npos);
+  Settings rebooted;
+  assert(rebooted.begin() && rebooted.json_settings_string == original && writes == 1 && formats == 1);
   for (size_t location : {size_t(0), flash.size()/2, flash.size()-1}) {
     resetFlash();
     flash[location] = 0xfe;
@@ -67,6 +123,11 @@ int main() {
 #endif
   resetFlash(); formatted = true;
   assert(!s.begin() && !formats && !writes);
-  backup = true; assert(s.begin() && !formats && !writes);
-  primary = true; assert(s.begin() && !formats && !writes);
+  files[WIFI_CONFIG] = "{";
+  assert(!s.begin() && files.at(WIFI_CONFIG) == "{" && !formats && !writes);
+  const String saved = R"({"Settings":[{"name":"t_ssid","type":"String","value":"saved"}]})";
+  files[WIFI_CONFIG ".role.bak"] = saved;
+  assert(s.begin() && s.json_settings_string == saved && files.at(WIFI_CONFIG) == "{");
+  files[WIFI_CONFIG] = saved;
+  assert(s.begin() && !formats && !writes);
 }
