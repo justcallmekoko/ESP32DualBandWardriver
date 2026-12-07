@@ -43,6 +43,8 @@ class Settings {
     String json_settings_string;
     bool loadFile(fs::FS& fs, const char* path);
     bool loadWithBackup(fs::FS& fs, const char* path);
+    bool writeFactoryDefaults(fs::FS& fs);
+    bool appendDefaultSetting(fs::FS& fs, uint8_t index, String typeStr, String name);
     bool saveRoleTo(fs::FS& fs, const char* path, int mode);
 
   public:
@@ -76,9 +78,7 @@ class Settings {
     int getNumberSettings();
 
     String getSettingsString();
-    bool createDefaultSettings(fs::FS &fs, bool spec = false, uint8_t index = 0, String typeStr = "bool", String name = "");
     void printJsonSettings(String json_string);
-    void wipeSPIFFS();
     void main(uint32_t currentTime);
 };
 

@@ -34,6 +34,10 @@ jobs:
         run: python3 tools/test_role_startup_runtime.py --out /tmp/c5-role-startup
       - name: Web role caller validation
         run: python3 tools/test_role_web_runtime.py --out /tmp/c5-role-web
+      - name: Test fresh and existing settings partitions
+        run: |
+          python3 tools/test_settings_startup.py
+          python3 tools/test_settings_first_boot.py
       - name: Test checked settings commits
         run: python3 tools/test_settings_commit_runtime.py --out /tmp/c5-settings-commit
       - name: Verify SD durability counters and retry offsets
