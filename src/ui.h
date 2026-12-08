@@ -98,6 +98,7 @@ class UI {
     uint32_t sdMenuStarted = 0, sdMenuMaxStep = 0;
     unsigned sdMenuFiles = 0;
     void serviceSDFileMenu();
+    void uploadLogs(uint8_t service, bool allFiles);
     void setupSDFileList();
     void buildSDFileMenu();
     void buildNodesMenu(bool preserve_selection = false);

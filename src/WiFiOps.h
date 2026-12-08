@@ -288,8 +288,9 @@ class WiFiOps
     bool initBLE();
     void initWiFi(bool set_country = false);
     bool deinitBLE();
-    void deinitWiFi();
     bool tryConnectToWiFi(unsigned long timeoutMs = STATION_CONNECT_TIMEOUT);
+    bool beginManualUpload();
+    void endManualUpload();
     //bool backendUpload(String filePath, uint8_t upload_type = WIGLE_UPLOAD);
     bool wigleUpload(String filePath);
 
