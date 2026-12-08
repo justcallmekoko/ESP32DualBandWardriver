@@ -44,7 +44,9 @@ bool Buffer::createFile(String name, bool is_pcap){
   const char* mount = fs->mountpoint();
   uint32_t index;
   if (!mount || !*mount ||
-      !availableLogIndex([&](uint32_t number) { return fs->exists(filename(number)); }, index)) {
+      !availableLogIndex([&](uint32_t number) { const String path = filename(number);
+        return fs->exists(path) || (!is_pcap && (fs->exists(path + ".wigle") || fs->exists(path + ".wdg")));
+       }, index)) {
     Bench::add(Bench::SdOpenFailed);
     return false;
   }

@@ -36,6 +36,8 @@ jobs:
         run: python3 tools/test_role_web_runtime.py --out /tmp/c5-role-web
       - name: Test automatic dock uploads without GPS
         run: python3 tools/test_dock_runtime.py --out /tmp/c5-dock
+      - name: Test SD upload receipts and active log rollover
+        run: python3 tools/test_upload_receipts_runtime.py --out /tmp/c5-upload-receipts
       - name: Test checked settings commits
         run: python3 tools/test_settings_commit_runtime.py --out /tmp/c5-settings-commit
       - name: Verify SD durability counters and retry offsets
