@@ -14,19 +14,37 @@ inline bool decimal(const uint8_t* text, size_t size, int& value) {
   if (negative) value = -value;
   return true;
 }
-inline bool validObservation(const uint8_t* text, size_t size) {
+// The SSID is the only free-text field. Locate the four fixed trailing fields
+// from the end so literal commas in an SSID survive the node-to-core hop.
+inline bool splitObservation(const uint8_t* text, size_t size, size_t (&start)[6], size_t (&length)[6]) {
   if (!text || size > MaxPayload) return false;
-  size_t start[6] = {}, length[6] = {}, field = 0;
-  for (size_t i = 0; i < size; ++i) {
-    if (text[i] < 32 || text[i] == 127) return false;
-    if (text[i] == ',') {
-      if (field == 5) return false;
-      length[field] = i - start[field];
-      start[++field] = i + 1;
-    }
+  size_t end = size;
+  for (unsigned field = 5; field >= 2; --field) {
+    size_t pos = end;
+    while (pos && text[pos - 1] != ',') --pos;
+    if (!pos) return false;
+    start[field] = pos;
+    length[field] = end - pos;
+    end = pos - 1;
   }
-  if (field != 5) return false;
-  length[5] = size - start[5];
+  size_t first = 0;
+  while (first < end && text[first] != ',') ++first;
+  if (first == end) return false;
+  start[0] = 0;
+  length[0] = first;
+  start[1] = first + 1;
+  length[1] = end - start[1];
+  for (size_t i = 0; i < size; ++i) {
+    if (text[i] >= 32 && text[i] != 127) continue;
+    if (i >= start[1] && i < end && (text[i] == '\r' || text[i] == '\n')) continue;
+    return false;
+  }
+  return true;
+}
+
+inline bool validObservation(const uint8_t* text, size_t size) {
+  size_t start[6], length[6];
+  if (!splitObservation(text, size, start, length)) return false;
   if (length[0] != 17) return false;
   for (size_t i = 0; i < 17; ++i) {
     const uint8_t c = text[i];
