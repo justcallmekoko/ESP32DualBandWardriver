@@ -5114,11 +5114,14 @@ bool WiFiOps::begin(bool skip_admin) {
     }
     adminSelectPressed = false;
     display.adminExitHint = false;
-    display.clearScreen();
 #endif
-
-    WiFi.mode(WIFI_OFF); // Preserve stored SDK credentials on admin exit.
   }
+
+#if C_BTN >= 0
+  display.clearScreen();
+  display.drawCenteredText("Starting wardrive...", true);
+#endif
+  if (!skip_admin) WiFi.mode(WIFI_OFF); // Preserve stored SDK credentials on admin exit.
 
   // Sanity check for modes and keys
   if (this->esp_now_key != "") {
