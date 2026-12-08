@@ -1785,32 +1785,15 @@ bool WiFiOps::sendBroadcastStringPlain(const String& s, uint32_t counter) {
 }
 
 bool WiFiOps::parseWardriveLine(const enow_text_msg_t& msg, WardriveRecord& out) {
-  const char* line = msg.text;   // <-- no copy
-  int start = 0;
-  int fieldIndex = 0;
-
-  String fields[6];
-
-  while (fieldIndex < 6) {
-    const char* comma = strchr(line + start, ',');
-
-    if (!comma) {
-      fields[fieldIndex++] = String(line + start);
-      break;
-    }
-
-    fields[fieldIndex++] = String(line + start).substring(0, comma - (line + start));
-    start = (comma - line) + 1;
-  }
-
-  if (fieldIndex != 6) return false;
-
-  out.bssid    = fields[0];
-  out.essid    = fields[1];
-  out.security = fields[2];
-  out.channel  = fields[3].toInt();
-  out.rssi     = fields[4].toInt();
-  out.type     = fields[5];
+  size_t start[6], length[6];
+  if (!Delivery::splitObservation(reinterpret_cast<const uint8_t*>(msg.text), msg.len, start, length)) return false;
+  auto field = [&](unsigned i) { return String(msg.text + start[i], length[i]); };
+  out.bssid = field(0);
+  out.essid = field(1);
+  out.security = field(2);
+  out.channel = field(3).toInt();
+  out.rssi = field(4).toInt();
+  out.type = field(5);
 
   return true;
 }
@@ -2069,8 +2052,8 @@ void WiFiOps::processReceivedData(const esp_now_recv_info_t* info, const uint8_t
           {
             String wardrive_line =
               rec.bssid + "," +
-              rec.essid + "," +
-              rec.security + "," +
+              wigleCsvField(rec.essid) + "," +
+              wigleCsvField(rec.security) + "," +
               gps.getDatetime() + "," +
               (String)rec.channel + "," +
               (String)frequency + "," +
@@ -2618,7 +2601,7 @@ void WiFiOps::processDeliveryObservation(const uint8_t* source, const uint8_t* d
     return;
   }
   const uint16_t frequency = ble ? 0 : (six ? wigle6GHzFrequencyMHz(record.channel) : wigleFrequencyMHz(record.channel));
-  const String line = record.bssid + "," + record.essid + "," + record.security + "," +
+  const String line = record.bssid + "," + wigleCsvField(record.essid) + "," + wigleCsvField(record.security) + "," +
     gps.getDatetime() + "," + String(record.channel) + "," + String(frequency) + "," +
     String(record.rssi) + "," + gps.getLat() + "," + gps.getLon() + "," + gps.getAltitudeCsv() + "," +
     gps.getAccuracy() + ",,0," + (ble ? "BLE" : "WIFI");
@@ -3461,8 +3444,10 @@ bool WiFiOps::checkGeofences(char* dist_str, size_t dist_str_len) {
 bool WiFiOps::isSSIDExcluded(const String& ssid,
                               const String* list, int count) {
   if (ssid.isEmpty()) return false;
+  String legacy = ssid;
+  legacy.replace(",", "_"); // Honor exclusion entries saved by older firmware.
   for (int i = 0; i < count; i++) {
-    if (!list[i].isEmpty() && list[i] == ssid)
+    if (!list[i].isEmpty() && (list[i] == ssid || list[i] == legacy))
       return true;
   }
   return false;
@@ -3508,7 +3493,6 @@ uint16_t WiFiOps::processWardrive(uint16_t networks) {
         // Pull SSID before the counters so excluded networks
         // don't inflate the displayed scan count.
         String ssid = WiFi.SSID(i);
-        ssid.replace(",","_");
 
         if (exclusion_count > 0 &&
             this->isSSIDExcluded(ssid, exclusions, MAX_SSID_EXCLUSIONS)) {
@@ -3557,7 +3541,7 @@ uint16_t WiFiOps::processWardrive(uint16_t networks) {
         #endif
 
         const uint16_t channel = WiFi.channel(i);
-        String wardrive_line = WiFi.BSSIDstr(i) + "," + ssid + "," + this->security_int_to_string(WiFi.encryptionType(i)) + "," + gps.getDatetime() + "," + (String)channel + "," + (String)wigleFrequencyMHz(channel) + "," + (String)WiFi.RSSI(i) + "," + gps.getLat() + "," + gps.getLon() + "," + gps.getAltitudeCsv() + "," + gps.getAccuracy() + ",,0,WIFI";
+        String wardrive_line = WiFi.BSSIDstr(i) + "," + wigleCsvField(ssid) + "," + this->security_int_to_string(WiFi.encryptionType(i)) + "," + gps.getDatetime() + "," + (String)channel + "," + (String)wigleFrequencyMHz(channel) + "," + (String)WiFi.RSSI(i) + "," + gps.getLat() + "," + gps.getLon() + "," + gps.getAltitudeCsv() + "," + gps.getAccuracy() + ",,0,WIFI";
         Logger::log(GUD_MSG, (String)this->mac_history_cursor + " | " + wardrive_line);
 
         #ifdef HAS_ACTIVITY_LED
@@ -3571,7 +3555,6 @@ uint16_t WiFiOps::processWardrive(uint16_t networks) {
       }
       else if (this->run_mode == NODE_MODE) {
         String ssid = WiFi.SSID(i);
-        ssid.replace(",","_");
 
         // ---- Chunk 4: exclusion filter for NODE_MODE too ----
         if (exclusion_count > 0 &&

@@ -1,5 +1,7 @@
 #include "../src/DeliveryObservation.h"
 #include <cassert>
+#include <string>
+#include "../src/WigleFormat.h"
 bool valid(const char* text) {
   return Delivery::validObservation(reinterpret_cast<const uint8_t*>(text), std::strlen(text));
 }
@@ -17,4 +19,13 @@ int main() {
   assert(!valid("02:03:04:05:06:07,,[OPEN],6,-40,W\n"));
   assert(!valid("02:03:04:05:06:07,,[OPEN],4,-40,W6"));
   assert(!valid(""));
+  const std::string ssid = "Cafe, \"WiFi\"\r\nGuest";
+  const std::string wire = "02:03:04:05:06:07," + ssid + ",[OPEN],6,-45,W";
+  size_t start[6], length[6];
+  assert(valid(wire.c_str()));
+  assert(Delivery::splitObservation(reinterpret_cast<const uint8_t*>(wire.data()), wire.size(), start, length));
+  assert(wire.substr(start[1], length[1]) == ssid);
+  assert(wigleCsvField(ssid) == "\"Cafe, \"\"WiFi\"\"\r\nGuest\"");
+  assert(wigleCsvField(std::string("plain")) == "plain");
+  assert(wigleCsvField(std::string()).empty());
 }
