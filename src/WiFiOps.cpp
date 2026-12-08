@@ -4161,13 +4161,27 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
       gz = false;
       continue;
     }
-    StaticJsonDocument<96> filter, result;
+    StaticJsonDocument<256> filter, result;
     filter[wigle ? "success" : "ok"] = true;
+    if (wigle) filter["results"]["transids"][0]["transId"] = true;
+    else filter["job_id"] = true;
     if (wigle && status == 400) filter["message"] = true;
     bool parsed = payload && !deserializeJson(result, payload, DeserializationOption::Filter(filter));
-    ok = separator >= 0 && status >= 200 && status < 300 &&
-         ((!wigle && status == 202) || (parsed && result[wigle ? "success" : "ok"].as<bool>()));
-    if (ok) resultText = "OK";
+    uploadReceipt = "";
+    const bool queued = !wigle && status == 202;
+    if (parsed) {
+      JsonVariantConst id = wigle ? result["results"]["transids"][0]["transId"].as<JsonVariantConst>()
+                                  : result["job_id"].as<JsonVariantConst>();
+      if (id.is<const char*>() || id.is<unsigned long>()) {
+        String value = id.as<String>();
+        if (value.length() <= 80 && value.indexOf('\n') < 0 && value.indexOf('\r') < 0)
+          uploadReceipt = value;
+      }
+    }
+    ok = parsed && status >= 200 && status < 300 &&
+         (queued ? !uploadReceipt.isEmpty() && (result["ok"] | true)
+                 : result[wigle ? "success" : "ok"].is<bool>() && result[wigle ? "success" : "ok"].as<bool>());
+    if (ok) resultText = queued ? "Queued" : "Accepted";
     else if (!status) resultText = "No HTTP reply";
     else if (status == 401) resultText = "401 credentials";
     else if (status == 403) resultText = "403 forbidden";
@@ -4205,6 +4219,7 @@ void WiFiOps::writeSidecar(String filePath, String service) {
   File f = SD.open(sidecarPath, FILE_WRITE);
   if (f) {
     f.println("uploaded=" + gps.getDatetime());
+    if (!uploadReceipt.isEmpty()) f.println("receipt=" + uploadReceipt);
     f.close();
     Logger::log(GUD_MSG, "[UPLOAD] Sidecar written: " + sidecarPath);
   } else {
@@ -4280,53 +4295,39 @@ bool WiFiOps::uploadFile(String filePath, bool retry, uint8_t upload_type) {
 // Scan the SD card root for all .log files that are missing at least
 // one service sidecar, and upload them. Used by dock mode (Chunk 6).
 void WiFiOps::uploadAllPending() {
-  Logger::log(STD_MSG, "[UPLOAD] Scanning SD for pending uploads...");
-
-  if (!sd_obj.supported) {
-    Logger::log(WARN_MSG, "[UPLOAD] SD not available");
-    return;
-  }
-
-  File root = SD.open("/");
+  File root = sd_obj.supported ? SD.open("/") : File();
   if (!root || !root.isDirectory()) {
-    Logger::log(WARN_MSG, "[UPLOAD] Could not open SD root");
+    display.drawCenteredText("SD unavailable", true);
     return;
   }
-
-  int uploaded = 0;
-  int skipped  = 0;
-  int failed   = 0;
-
-  File f = root.openNextFile();
-  while (f) {
-    if (!f.isDirectory()) {
-      String name = f.name();
-      if (name.endsWith(".log") && name != "debug.log") {
-        String path = "/" + name;
-        bool wigle_done = this->sidecarExists(path, "wigle");
-        bool wdg_done   = this->sidecarExists(path, "wdg");
-
-        if (wigle_done && wdg_done) {
-          skipped++;
-        } else {
-          Logger::log(STD_MSG, "[UPLOAD] Pending: " + path);
-          bool wigle_needed = !wigle_done;
-          bool wdg_needed   = !wdg_done;
-          bool ok = this->uploadFile(path, false, BOTH_UPLOAD);
-          // Count as uploaded if all needed services succeeded
-          bool wigle_now = this->sidecarExists(path, "wigle");
-          bool wdg_now   = this->sidecarExists(path, "wdg");
-          bool fully_done = (!wigle_needed || wigle_now) && (!wdg_needed || wdg_now);
-          if (fully_done) uploaded++;
-          else            failed++;
-        }
-      }
+  unsigned accepted[2]{}, queued[2]{}, failed[2]{}, skipped[2]{};
+  for (File entry = root.openNextFile(); entry; entry = root.openNextFile()) {
+    const String name = entry.name();
+    if (entry.isDirectory() || !name.endsWith(".log") || name == "debug.log") continue;
+    entry.close();
+    const String path = "/" + name;
+    if (sidecarExists(path, "wigle") && sidecarExists(path, "wdg")) {
+      ++skipped[0];
+      ++skipped[1];
+      continue;
     }
-    f = root.openNextFile();
+    uploadFile(path, false, BOTH_UPLOAD);
+    for (unsigned svc = 0; svc < 2; ++svc) {
+      if (uploadResult[svc] == "Already uploaded") ++skipped[svc];
+      else if (uploadResult[svc] == "Queued") ++queued[svc];
+      else if (uploadResult[svc] == "Accepted") ++accepted[svc];
+      else ++failed[svc];
+    }
   }
-
-  Logger::log(GUD_MSG, "[UPLOAD] Done. Uploaded:" + String(uploaded) +
-              " Skipped:" + String(skipped) + " Failed:" + String(failed));
+  display.clearScreen();
+  display.tft->setTextSize(1);
+  display.tft->setCursor(0, 0);
+  display.tft->println("Dock upload results");
+  for (unsigned svc = 0; svc < 2; ++svc) {
+    display.tft->println(svc == WIGLE_UPLOAD ? "WiGLE" : "WDG Wars");
+    display.tft->printf("Accepted %u Queued %u\nFailed %u Skipped %u\n", accepted[svc], queued[svc], failed[svc], skipped[svc]);
+  }
+  display.tft->println(dock_ip);
 }
 
 // ============================================================
@@ -5243,20 +5244,7 @@ void WiFiOps::handleDockUploading() {
   display.tft->setTextColor(ST77XX_WHITE, ST77XX_BLACK);
   display.tft->println(this->dock_ip);
 
-  this->uploadAllPending(); // Chunk 3
-
-  Logger::log(GUD_MSG, "[DOCK] Upload complete — monitoring for departure");
-
-  String trigSSID = settings.loadSetting<String>(TRIGGER_SSID_NAME);
-
-  display.clearScreen();
-  display.tft->setCursor(0, 0);
-  display.tft->setTextColor(ST77XX_GREEN, ST77XX_BLACK);
-  display.tft->println("SYNCED");
-  display.tft->setTextColor(ST77XX_WHITE, ST77XX_BLACK);
-  display.tft->println(this->dock_ip);
-  display.tft->println("Watching for");
-  display.tft->println("departure...");
+  this->uploadAllPending();
 
   this->dock_last_scan_time = millis();
   this->dock_depart_count   = 0;
@@ -5284,14 +5272,6 @@ void WiFiOps::handleDockMonitoring(uint32_t currentTime) {
   if (found) {
     Logger::log(STD_MSG, "[DOCK] Trigger SSID still visible — staying docked");
     this->dock_depart_count = 0;
-
-    display.clearScreen();
-    display.tft->setCursor(0, 0);
-    display.tft->setTextColor(ST77XX_GREEN, ST77XX_BLACK);
-    display.tft->println("DOCKED");
-    display.tft->setTextColor(ST77XX_WHITE, ST77XX_BLACK);
-    display.tft->println(this->dock_ip);
-    display.tft->println("Monitoring...");
 
   } else {
     this->dock_depart_count++;

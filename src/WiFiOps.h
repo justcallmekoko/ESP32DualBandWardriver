@@ -132,6 +132,7 @@ class WiFiOps
     uint32_t roleRequestStartedAt = 0, roleRequestLastAt = 0;
     void serviceRoleRequest();
     String uploadResult[2];
+    String uploadReceipt;
     bool sendCsvUpload(const String& path, bool wigle);
     bool runCsvUpload(const String& path, bool wigle);
 
