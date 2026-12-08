@@ -32,6 +32,7 @@ class Display {
     void clearScreen();
     void ctrlBacklight(bool on = true);
     void drawCenteredText(String text, bool centerVertically = false);
+    void drawUploadProgress(unsigned percent);
 
   private:
     SPIClass* _spi;
