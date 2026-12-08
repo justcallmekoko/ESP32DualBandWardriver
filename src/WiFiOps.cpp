@@ -4039,9 +4039,9 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
     if (!gzipCsv(*encoder, rawSize, read, count, originalCrc)) return fail("SD/gzip failed");
     gz = compressed < rawSize;
   }
-  // Larger back-to-back writes stalled on the tested WiGLE connection.
-  // WDG Wars accepted an uninterrupted stream using the SDK's 4 KiB writes.
-  const size_t writeLimit = wigle ? 768 : 4096;
+  // Pace TLS writes for both services. Back-to-back 4 KiB records can stall
+  // a large upload even after the connection and initial writes succeed.
+  constexpr size_t writeLimit = 768;
   auto sendBytes = [&](const uint8_t* bytes, size_t length) {
     while (length) {
       const size_t count = std::min(length, writeLimit);
@@ -4049,7 +4049,7 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
       if (!written || written > count) return false;
       bytes += written;
       length -= written;
-      if (wigle) delay(25);
+      delay(25);
     }
     return true;
   };
