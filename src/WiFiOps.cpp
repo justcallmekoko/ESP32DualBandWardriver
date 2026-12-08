@@ -1,3 +1,7 @@
+extern "C" {
+#include <esp_mem.h>
+}
+#include <mbedtls/platform.h>
 #include "RuntimeTiming.h"
 #include "BenchDiagnostics.h"
 #include "QueueHighWater.h"
@@ -43,6 +47,16 @@ static const uint8_t BROADCAST_MAC[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
 static const char MAGIC[4] = {'E','N','O','W'};
 
 static constexpr uint8_t ESPNOW_CHANNEL = 6;
+static thread_local bool inCsvUpload = false;
+
+static void* allocateTlsMemory(size_t count, size_t bytes) {
+  // The SDK's two full-size TLS record buffers can exhaust contiguous internal RAM.
+  if (inCsvUpload && count == 1 && bytes >= 16 * 1024) {
+    if (void* buffer = heap_caps_calloc(count, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))
+      return buffer;
+  }
+  return esp_mbedtls_mem_calloc(count, bytes);
+}
 static bool collectionTransportReady = false;
 // Main-loop-owned SDK lifecycle, separate from fully configured transport readiness.
 static bool espNowInitialized = false;
@@ -3985,7 +3999,9 @@ bool WiFiOps::sendCsvUpload(const String& path, bool wigle) {
 
   auto run = [](void* arg) {
     auto& upload = *static_cast<Upload*>(arg);
+    inCsvUpload = true;
     upload.ok = upload.wifi.runCsvUpload(upload.path, upload.wigle);
+    inCsvUpload = false;
     xSemaphoreGive(upload.done);
     vTaskSuspend(nullptr);  // The waiting caller releases this stack before the next service.
   };
@@ -4088,21 +4104,22 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
         Serial.printf("UPLOAD %s connect failed: TLS=%d %s largest=%u\n", host, error, detail,
           unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
         client->stop();
-        return fail("Connect failed");
+        return fail(error == MBEDTLS_ERR_SSL_ALLOC_FAILED ? "TLS low memory" : "Connect failed");
       }
     }
     Serial.printf("UPLOAD %s %s source=%lu payload=%lu\n", host, gz ? "gzip" : "plain",
                   (unsigned long)rawSize, (unsigned long)body);
+    display.drawUploadProgress(0);
     bool ok = sendText(header) && sendText(pre);
     uint32_t sent = 0;
-    int lastPercent = -1;
+    int lastPercent = 0;
     auto send = [&](const uint8_t* data, size_t n) {
       if (n > body - sent || !sendBytes(data,n)) return false;
       sent += n;
       int percent = body ? int(uint64_t(sent) * 100 / body) : 100;
       if (percent != lastPercent) {
         lastPercent = percent;
-        display.drawCenteredText(String(percent) + "%", false);
+        display.drawUploadProgress(percent);
       }
       return true;
     };
@@ -4970,6 +4987,9 @@ void WiFiOps::runStartupAdmin() {
 }
 
 bool WiFiOps::begin(bool skip_admin) {
+#if defined(CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC)
+  if (psramFound()) mbedtls_platform_set_calloc_free(allocateTlsMemory, esp_mbedtls_mem_free);
+#endif
 #ifdef C5_BENCH_MODE
   skip_admin = true;
 #endif
