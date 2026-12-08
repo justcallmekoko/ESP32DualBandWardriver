@@ -201,6 +201,8 @@ void UI::begin() {
       buffer.setFileName("");
 
     if (sd_obj.removeFile("/" + sd_obj.selected_file_name)) {
+      sd_obj.removeFile("/" + sd_obj.selected_file_name + ".wdg");
+      sd_obj.removeFile("/" + sd_obj.selected_file_name + ".wigle");
       Logger::log(STD_MSG, "Removed file: " + sd_obj.selected_file_name);
       display.clearScreen();
       display.drawCenteredText("File removed", true);

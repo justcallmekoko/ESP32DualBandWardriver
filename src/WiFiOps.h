@@ -299,10 +299,9 @@ class WiFiOps
     // Chunk 3: WDG Wars upload + sidecar tracking system
     // --------------------------------------------------------
     bool wdgwarsUpload(String filePath);       // upload one file to WDG Wars
-    bool sidecarExists(String filePath,
-                       String service);        // check .wigle / .wdg sidecar
-    void writeSidecar(String filePath,
-                      String service);         // write sidecar on success
+    enum class UploadMark { Missing, Matches, Legacy };
+    UploadMark readUploadMark(const String& path, const char* service, const String& signature);
+    bool writeSidecar(const String& path, const char* service, const String& signature);
     bool uploadFile(String filePath,
                     bool retry = false,
                     uint8_t upload_type = WIGLE_UPLOAD);       // upload to both services (sidecar-aware)

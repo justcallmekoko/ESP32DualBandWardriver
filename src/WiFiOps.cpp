@@ -4206,25 +4206,51 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
 // Chunk 3: WDG Wars upload + sidecar tracking system
 // ============================================================
 
-// Check whether a service sidecar exists for a given log file.
-// service is "wigle" or "wdg".
-// filePath should include leading slash, e.g. "/wardrive.log"
-bool WiFiOps::sidecarExists(String filePath, String service) {
-  return SD.exists(filePath + "." + service);
+// Hash the unchanged on-card bytes (WiGLE may add metadata to its outgoing stream).
+static String logSignature(File& file) {
+  if (!file || !file.seek(0)) return "";
+  mbedtls_sha256_context ctx;
+  mbedtls_sha256_init(&ctx);
+  bool ok = mbedtls_sha256_starts(&ctx, 0) == 0;
+  size_t left = file.size();
+  uint8_t block[512], digest[32];
+  while (ok && left) {
+    size_t n = file.read(block, std::min(left, sizeof(block)));
+    ok = n && n <= left && mbedtls_sha256_update(&ctx, block, n) == 0;
+    if (ok) left -= n;
+  }
+  ok = ok && mbedtls_sha256_finish(&ctx, digest) == 0;
+  mbedtls_sha256_free(&ctx);
+  if (!ok) return "";
+  char hex[65];
+  for (unsigned i = 0; i < sizeof(digest); ++i) snprintf(hex + 2*i, 3, "%02x", digest[i]);
+  return String("sha256=") + hex;
 }
 
-// Write a sidecar file recording the upload timestamp.
-void WiFiOps::writeSidecar(String filePath, String service) {
-  String sidecarPath = filePath + "." + service;
-  File f = SD.open(sidecarPath, FILE_WRITE);
-  if (f) {
-    f.println("uploaded=" + gps.getDatetime());
-    if (!uploadReceipt.isEmpty()) f.println("receipt=" + uploadReceipt);
-    f.close();
-    Logger::log(GUD_MSG, "[UPLOAD] Sidecar written: " + sidecarPath);
-  } else {
-    Logger::log(WARN_MSG, "[UPLOAD] Could not write sidecar: " + sidecarPath);
+WiFiOps::UploadMark WiFiOps::readUploadMark(const String& path, const char* service, const String& signature) {
+  const String name = path + "." + service;
+  File file = SD.open(name);
+  if (file && file.size() <= 256) {
+    const String first = file.readStringUntil('\n');
+    if (first.startsWith("uploaded=")) return UploadMark::Legacy;
+    if (!signature.isEmpty() && first == signature) return UploadMark::Matches;
   }
+  return UploadMark::Missing;
+}
+
+bool WiFiOps::writeSidecar(const String& path, const char* service, const String& signature) {
+  const String name = path + "." + service;
+  const String pending = name + ".tmp";
+  const String record = signature + "\nreceipt=" + uploadReceipt + "\n";
+  File f = SD.open(pending, FILE_WRITE);
+  if (!f) return false;
+  const bool written = f.print(record) == record.length();
+  f.close();
+  f = SD.open(pending);
+  if (!written || !f || f.size() != record.length() || f.readString() != record) return false;
+  f.close();
+  if (SD.exists(name) && !SD.remove(name)) return false;
+  return SD.rename(pending, name) && readUploadMark(path, service, signature) == UploadMark::Matches;
 }
 
 // Upload a single file to both WiGLE and WDG Wars.
@@ -4239,41 +4265,38 @@ bool WiFiOps::uploadFile(String filePath, bool retry, uint8_t upload_type) {
   Logger::log(STD_MSG, "[UPLOAD] uploadFile: " + filePath +
               (retry ? " (retry)" : ""));
 
-  bool wigle_already = !retry && this->sidecarExists(filePath, "wigle");
-  bool wdg_already   = !retry && this->sidecarExists(filePath, "wdg");
-
-  uploadResult[WIGLE_UPLOAD] = wigle_already ? "Already uploaded" : "";
-  uploadResult[WDG_UPLOAD] = wdg_already ? "Already uploaded" : "";
-  bool wigle_ok = wigle_already;
-  bool wdg_ok   = wdg_already;
-
-  if ((upload_type == WIGLE_UPLOAD) || (upload_type == BOTH_UPLOAD)) {
-    if (!wigle_already) {
-      Logger::log(STD_MSG, "[UPLOAD] Uploading to WiGLE: " + filePath);
-      wigle_ok = this->wigleUpload(filePath);
-      if (wigle_ok) {
-        this->writeSidecar(filePath, "wigle");
-        Logger::log(GUD_MSG, "[UPLOAD] WiGLE upload succeeded");
-      } else {
-        Logger::log(WARN_MSG, "[UPLOAD] WiGLE upload failed");
-      }
-    } else {
-      Logger::log(STD_MSG, "[UPLOAD] WiGLE already uploaded, skipping");
-    }
+  uploadResult[0] = uploadResult[1] = "";
+  if (filePath == buffer.getFileName() && !startLog(LOG_FILE_NAME)) {
+    uploadResult[0] = uploadResult[1] = "Log still active";
+    display.drawCenteredText(uploadResult[0], true);
+    return false;
   }
-
-  if ((upload_type == WDG_UPLOAD) || (upload_type == BOTH_UPLOAD)) {
-    if (!wdg_already) {
-      Logger::log(STD_MSG, "[UPLOAD] Uploading to WDG Wars: " + filePath);
-      wdg_ok = this->wdgwarsUpload(filePath);
-      if (wdg_ok) {
-        this->writeSidecar(filePath, "wdg");
-        Logger::log(GUD_MSG, "[UPLOAD] WDG Wars upload succeeded");
-      } else {
-        Logger::log(WARN_MSG, "[UPLOAD] WDG Wars upload failed");
-      }
-    } else {
-      Logger::log(STD_MSG, "[UPLOAD] WDG Wars already uploaded, skipping");
+  File log = SD.open(filePath);
+  const String signature = logSignature(log);
+  log.close();
+  if (signature.isEmpty()) {
+    uploadResult[0] = uploadResult[1] = "SD read failed";
+    display.drawCenteredText(uploadResult[0], true);
+    return false;
+  }
+  bool allOk = true;
+  for (uint8_t svc : {WIGLE_UPLOAD, WDG_UPLOAD}) {
+    if (upload_type != BOTH_UPLOAD && upload_type != svc) continue;
+    const char* service = svc == WIGLE_UPLOAD ? "wigle" : "wdg";
+    const UploadMark mark = retry ? UploadMark::Missing : readUploadMark(filePath, service, signature);
+    if (mark == UploadMark::Matches) {
+      uploadResult[svc] = "Already uploaded";
+      continue;
+    }
+    if (mark == UploadMark::Legacy) {
+      uploadResult[svc] = "Legacy receipt";
+      allOk = false;
+      continue;
+    }
+    if (!sendCsvUpload(filePath, svc == WIGLE_UPLOAD)) allOk = false;
+    else if (!writeSidecar(filePath, service, signature)) {
+      uploadResult[svc] = "Receipt not saved";
+      allOk = false;
     }
   }
 
@@ -4287,9 +4310,7 @@ bool WiFiOps::uploadFile(String filePath, bool retry, uint8_t upload_type) {
     display.tft->println(line);
     Logger::log(STD_MSG, "[UPLOAD] " + line);
   }
-  if (upload_type == WIGLE_UPLOAD) return wigle_ok;
-  if (upload_type == WDG_UPLOAD) return wdg_ok;
-  return upload_type == BOTH_UPLOAD && wigle_ok && wdg_ok;
+  return allOk;
 }
 
 // Scan the SD card root for all .log files that are missing at least
@@ -4300,22 +4321,21 @@ void WiFiOps::uploadAllPending() {
     display.drawCenteredText("SD unavailable", true);
     return;
   }
-  unsigned accepted[2]{}, queued[2]{}, failed[2]{}, skipped[2]{};
+  const String originalActive = buffer.getFileName();
+  unsigned pending[2]{}, accepted[2]{}, queued[2]{}, failed[2]{}, skipped[2]{};
   for (File entry = root.openNextFile(); entry; entry = root.openNextFile()) {
     const String name = entry.name();
     if (entry.isDirectory() || !name.endsWith(".log") || name == "debug.log") continue;
     entry.close();
     const String path = "/" + name;
-    if (sidecarExists(path, "wigle") && sidecarExists(path, "wdg")) {
-      ++skipped[0];
-      ++skipped[1];
-      continue;
-    }
+    // Rolling the selected active log may add a new file to this directory.
+    if (path == buffer.getFileName() && path != originalActive) continue;
     uploadFile(path, false, BOTH_UPLOAD);
     for (unsigned svc = 0; svc < 2; ++svc) {
       if (uploadResult[svc] == "Already uploaded") ++skipped[svc];
       else if (uploadResult[svc] == "Queued") ++queued[svc];
       else if (uploadResult[svc] == "Accepted") ++accepted[svc];
+      else if (uploadResult[svc] == "Legacy receipt" || uploadResult[svc] == "Receipt not saved") ++pending[svc];
       else ++failed[svc];
     }
   }
@@ -4325,7 +4345,7 @@ void WiFiOps::uploadAllPending() {
   display.tft->println("Dock upload results");
   for (unsigned svc = 0; svc < 2; ++svc) {
     display.tft->println(svc == WIGLE_UPLOAD ? "WiGLE" : "WDG Wars");
-    display.tft->printf("Accepted %u Queued %u\nFailed %u Skipped %u\n", accepted[svc], queued[svc], failed[svc], skipped[svc]);
+    display.tft->printf("Accepted %u Queued %u\nFailed %u Skipped %u\nPending %u\n", accepted[svc], queued[svc], failed[svc], skipped[svc], pending[svc]);
   }
   display.tft->println(dock_ip);
 }
@@ -4488,8 +4508,11 @@ void WiFiOps::serveConfigPage() {
           String filename = file.name();
           if (filename.endsWith(".log") && filename != "debug.log") {
             // Check sidecar upload status
-            bool wigleDone = SD.exists("/" + filename + ".wigle");
-            bool wdgDone   = SD.exists("/" + filename + ".wdg");
+            const String path = "/" + filename;
+            const bool hasMark = SD.exists(path + ".wigle") || SD.exists(path + ".wdg");
+            const String signature = hasMark ? logSignature(file) : String();
+            bool wigleDone = hasMark && readUploadMark(path, "wigle", signature) == UploadMark::Matches;
+            bool wdgDone = hasMark && readUploadMark(path, "wdg", signature) == UploadMark::Matches;
 
             html += "<a href=\"/download?file=" + filename + "\">" + filename + "</a> ";
             html += String(file.size()) + " B";
