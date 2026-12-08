@@ -153,6 +153,8 @@ void UI::begin() {
           Logger::log(STD_MSG, "Removed file: " + sd_obj.sd_files->get(i));
           sd_obj.removeFile("/" + sd_obj.sd_files->get(i) + ".wdg");
           sd_obj.removeFile("/" + sd_obj.sd_files->get(i) + ".wigle");
+          sd_obj.removeFile("/" + sd_obj.sd_files->get(i) + ".wigle.pending");
+          sd_obj.removeFile("/" + sd_obj.sd_files->get(i) + ".wdg.pending");
         }
         else {
           Logger::log(WARN_MSG, "Could not remove file: " + sd_obj.sd_files->get(i));
@@ -203,6 +205,8 @@ void UI::begin() {
     if (sd_obj.removeFile("/" + sd_obj.selected_file_name)) {
       sd_obj.removeFile("/" + sd_obj.selected_file_name + ".wdg");
       sd_obj.removeFile("/" + sd_obj.selected_file_name + ".wigle");
+      sd_obj.removeFile("/" + sd_obj.selected_file_name + ".wigle.pending");
+      sd_obj.removeFile("/" + sd_obj.selected_file_name + ".wdg.pending");
       Logger::log(STD_MSG, "Removed file: " + sd_obj.selected_file_name);
       display.clearScreen();
       display.drawCenteredText("File removed", true);
@@ -231,6 +235,15 @@ void UI::begin() {
   this->addNodes(&upload_menu, "Both", ST77XX_WHITE, NULL, 0, [this]() {
     this->uploadLogs(BOTH_UPLOAD, false);
     this->current_menu = upload_menu.parentMenu;
+  });
+
+  this->addNodes(&upload_menu, "Resend WiGLE", ST77XX_WHITE, NULL, 0, [this]() {
+    uploadLogs(WIGLE_UPLOAD, false, true);
+    current_menu = upload_menu.parentMenu;
+  });
+  this->addNodes(&upload_menu, "Resend WDG", ST77XX_WHITE, NULL, 0, [this]() {
+    uploadLogs(WDG_UPLOAD, false, true);
+    current_menu = upload_menu.parentMenu;
   });
 
   // Mode Menu
@@ -631,15 +644,15 @@ void UI::debugLogMenu(bool open) {
 }
 #endif
 
-void UI::uploadLogs(uint8_t service, bool allFiles) {
+void UI::uploadLogs(uint8_t service, bool allFiles, bool retry) {
   if (allFiles) setupSDFileList();
   if (wifi_ops.beginManualUpload()) {
-    const bool retry = service != BOTH_UPLOAD;
+    bool paused[2]{};
     if (allFiles) {
       for (int i = 0; i < sd_obj.sd_files->size(); ++i) {
         const String name = sd_obj.sd_files->get(i);
         if (name.startsWith("wardrive_") || name.startsWith("wigle-"))
-          wifi_ops.uploadFile("/" + name, retry, service);
+          wifi_ops.uploadFile("/" + name, retry, service, paused);
       }
     } else {
       wifi_ops.uploadFile("/" + sd_obj.selected_file_name, retry, service);

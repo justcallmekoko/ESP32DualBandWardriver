@@ -4134,7 +4134,7 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
       }
     }
     ok = ok && sent == body && sendText(post);
-    if (!ok) { client->stop(); return fail("Send failed"); }
+    if (!ok) { client->stop(); return fail("Outcome unknown"); }
 
     // Request HTTP/1.0 with connection close. Bound both reply memory and time.
     String response;
@@ -4182,11 +4182,19 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
          (queued ? !uploadReceipt.isEmpty() && (result["ok"] | true)
                  : result[wigle ? "success" : "ok"].is<bool>() && result[wigle ? "success" : "ok"].as<bool>());
     if (ok) resultText = queued ? "Queued" : "Accepted";
-    else if (!status) resultText = "No HTTP reply";
+    else if (!status) resultText = "Outcome unknown";
     else if (status == 401) resultText = "401 credentials";
     else if (status == 403) resultText = "403 forbidden";
-    else if (status == 429) resultText = "429 rate limited";
-    else if (status >= 200 && status < 300) resultText = String(status) + " unconfirmed";
+    else if (status == 429) {
+      String headers = response.substring(0, separator);
+      headers.toLowerCase();
+      int at = headers.indexOf("\r\nretry-after:");
+      long seconds = at < 0 ? 0 : headers.substring(at + 13).toInt();
+      rateLimitUntil[wigle ? WIGLE_UPLOAD : WDG_UPLOAD] = millis() +
+        1000U * (seconds > 0 ? std::min(seconds, 2147483L) : 60);
+      resultText = "429 rate limited";
+    }
+    else if (status >= 200 && status < 300) resultText = "Outcome unknown";
     else resultText = String("HTTP ") + status;
     if (wigle && status == 400 && parsed) {
       const char* message = result["message"] | "";
@@ -4207,17 +4215,27 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
 // ============================================================
 
 // Hash the unchanged on-card bytes (WiGLE may add metadata to its outgoing stream).
-static String logSignature(File& file) {
+static String logSignature(File& file, bool* hasRows = nullptr) {
   if (!file || !file.seek(0)) return "";
   mbedtls_sha256_context ctx;
   mbedtls_sha256_init(&ctx);
   bool ok = mbedtls_sha256_starts(&ctx, 0) == 0;
   size_t left = file.size();
   uint8_t block[512], digest[32];
+  unsigned headings = 0;
+  if (hasRows) *hasRows = false;
   while (ok && left) {
     size_t n = file.read(block, std::min(left, sizeof(block)));
     ok = n && n <= left && mbedtls_sha256_update(&ctx, block, n) == 0;
-    if (ok) left -= n;
+    if (ok) {
+      if (hasRows && !*hasRows) {
+        for (size_t i = 0; i < n; ++i) {
+          if (headings < 2) headings += block[i] == '\n';
+          else if (block[i] > ' ') { *hasRows = true; break; }
+        }
+      }
+      left -= n;
+    }
   }
   ok = ok && mbedtls_sha256_finish(&ctx, digest) == 0;
   mbedtls_sha256_free(&ctx);
@@ -4257,7 +4275,7 @@ bool WiFiOps::writeSidecar(const String& path, const char* service, const String
 // Skips any service that already has a sidecar, unless retry=true.
 // Writes sidecar for each service that succeeds.
 // Returns true only if both uploads succeed (or were already done).
-bool WiFiOps::uploadFile(String filePath, bool retry, uint8_t upload_type) {
+bool WiFiOps::uploadFile(String filePath, bool retry, uint8_t upload_type, bool* paused) {
   display.clearScreen();
   display.drawCenteredText("Uploading " + filePath, true);
   delay(1000);
@@ -4266,16 +4284,28 @@ bool WiFiOps::uploadFile(String filePath, bool retry, uint8_t upload_type) {
               (retry ? " (retry)" : ""));
 
   uploadResult[0] = uploadResult[1] = "";
-  if (filePath == buffer.getFileName() && !startLog(LOG_FILE_NAME)) {
+  const bool active = filePath == buffer.getFileName();
+  if (active && !buffer.flushPending()) {
     uploadResult[0] = uploadResult[1] = "Log still active";
     display.drawCenteredText(uploadResult[0], true);
     return false;
   }
   File log = SD.open(filePath);
-  const String signature = logSignature(log);
+  bool hasRows = false;
+  const String signature = logSignature(log, &hasRows);
   log.close();
   if (signature.isEmpty()) {
     uploadResult[0] = uploadResult[1] = "SD read failed";
+    display.drawCenteredText(uploadResult[0], true);
+    return false;
+  }
+  if (!hasRows) {
+    uploadResult[0] = uploadResult[1] = "Empty log";
+    display.drawCenteredText("Empty log - skipped", true);
+    return true;
+  }
+  if (active && !startLog(LOG_FILE_NAME)) {
+    uploadResult[0] = uploadResult[1] = "Log still active";
     display.drawCenteredText(uploadResult[0], true);
     return false;
   }
@@ -4283,6 +4313,12 @@ bool WiFiOps::uploadFile(String filePath, bool retry, uint8_t upload_type) {
   for (uint8_t svc : {WIGLE_UPLOAD, WDG_UPLOAD}) {
     if (upload_type != BOTH_UPLOAD && upload_type != svc) continue;
     const char* service = svc == WIGLE_UPLOAD ? "wigle" : "wdg";
+    const String pending = String(service) + ".pending";
+    if (!retry && readUploadMark(filePath, pending.c_str(), signature) == UploadMark::Matches) {
+      uploadResult[svc] = "Outcome unknown";
+      allOk = false;
+      continue;
+    }
     const UploadMark mark = retry ? UploadMark::Missing : readUploadMark(filePath, service, signature);
     if (mark == UploadMark::Matches) {
       uploadResult[svc] = "Already uploaded";
@@ -4293,11 +4329,31 @@ bool WiFiOps::uploadFile(String filePath, bool retry, uint8_t upload_type) {
       allOk = false;
       continue;
     }
-    if (!sendCsvUpload(filePath, svc == WIGLE_UPLOAD)) allOk = false;
-    else if (!writeSidecar(filePath, service, signature)) {
+    if ((paused && paused[svc]) ||
+        (rateLimitUntil[svc] && int32_t(rateLimitUntil[svc] - millis()) > 0)) {
+      uploadResult[svc] = "Service paused";
+      allOk = false;
+      continue;
+    }
+    rateLimitUntil[svc] = 0;
+    uploadReceipt = "";
+    if (!writeSidecar(filePath, pending.c_str(), signature)) {
+      uploadResult[svc] = "SD receipt failed";
+      allOk = false;
+      continue;
+    }
+    const bool sent = sendCsvUpload(filePath, svc == WIGLE_UPLOAD);
+    if (!sent) {
+      allOk = false;
+      if (paused && (uploadResult[svc] == "401 credentials" || uploadResult[svc] == "403 forbidden" ||
+                     uploadResult[svc] == "429 rate limited")) paused[svc] = true;
+      if (uploadResult[svc] == "Outcome unknown") continue;
+    } else if (!writeSidecar(filePath, service, signature)) {
       uploadResult[svc] = "Receipt not saved";
       allOk = false;
+      continue;
     }
+    SD.remove(filePath + "." + pending);
   }
 
   display.clearScreen();
@@ -4322,6 +4378,7 @@ void WiFiOps::uploadAllPending() {
     return;
   }
   const String originalActive = buffer.getFileName();
+  bool paused[2]{};
   unsigned pending[2]{}, accepted[2]{}, queued[2]{}, failed[2]{}, skipped[2]{};
   for (File entry = root.openNextFile(); entry; entry = root.openNextFile()) {
     const String name = entry.name();
@@ -4330,12 +4387,13 @@ void WiFiOps::uploadAllPending() {
     const String path = "/" + name;
     // Rolling the selected active log may add a new file to this directory.
     if (path == buffer.getFileName() && path != originalActive) continue;
-    uploadFile(path, false, BOTH_UPLOAD);
+    uploadFile(path, false, BOTH_UPLOAD, paused);
     for (unsigned svc = 0; svc < 2; ++svc) {
-      if (uploadResult[svc] == "Already uploaded") ++skipped[svc];
+      if (uploadResult[svc] == "Already uploaded" || uploadResult[svc] == "Empty log") ++skipped[svc];
       else if (uploadResult[svc] == "Queued") ++queued[svc];
       else if (uploadResult[svc] == "Accepted") ++accepted[svc];
-      else if (uploadResult[svc] == "Legacy receipt" || uploadResult[svc] == "Receipt not saved") ++pending[svc];
+      else if (uploadResult[svc] == "Legacy receipt" || uploadResult[svc] == "Receipt not saved" ||
+               uploadResult[svc] == "Outcome unknown" || uploadResult[svc] == "Service paused") ++pending[svc];
       else ++failed[svc];
     }
   }
@@ -4529,11 +4587,12 @@ void WiFiOps::serveConfigPage() {
               else
                 html += " | <em>WDG&check;</em>";
 
-              // Retry link if either failed
-              if (wigleDone && wdgDone)
-                html += " | <a href=\"/upload?file=" + filename + "&svc=both&retry=1\">Retry All</a>";
-              else if (!wigleDone || !wdgDone)
+              if (!wigleDone || !wdgDone)
                 html += " | <a href=\"/upload?file=" + filename + "&svc=both\">Upload Both</a>";
+              if (hasMark || SD.exists(path + ".wigle.pending") || SD.exists(path + ".wdg.pending")) {
+                html += " | <a href=\"/upload?file=" + filename + "&svc=wigle&retry=1\">Resend WiGLE</a>";
+                html += " | <a href=\"/upload?file=" + filename + "&svc=wdg&retry=1\">Resend WDG</a>";
+              }
             }
             html += "<br>";
           } else if (!filename.endsWith(".wigle") && !filename.endsWith(".wdg")) {
