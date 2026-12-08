@@ -221,7 +221,6 @@ class WiFiOps
     int      dock_depart_count     = 0;
     uint32_t geo_passive_scan_time = 0; // for geofence-paused trigger scans
     uint32_t standby_scan_time     = 0; // for periodic K1T scan in standby (no GPS)
-    bool     dock_webui_only       = false; // true = Tier 1 (web UI only, no GPS fix)
 
     bool scanForTriggerSSID();    // synchronous passive scan for trigger SSID
     void runDockMode(uint32_t currentTime);
@@ -288,8 +287,9 @@ class WiFiOps
     bool initBLE();
     void initWiFi(bool set_country = false);
     bool deinitBLE();
-    void deinitWiFi();
     bool tryConnectToWiFi(unsigned long timeoutMs = STATION_CONNECT_TIMEOUT);
+    bool beginManualUpload();
+    void endManualUpload();
     //bool backendUpload(String filePath, uint8_t upload_type = WIGLE_UPLOAD);
     bool wigleUpload(String filePath);
 
