@@ -194,16 +194,11 @@ Log contents, geofences, filter rules, filenames, network identifiers, and outpu
 ### Dock Mode
 Dock mode automates log uploads when the wardriver detects a configured trigger SSID.
 
-**How it works:**
-1. While wardriving or in standby, the device passively scans for the trigger SSID every 30 seconds
-2. When detected, it connects and uploads all pending log files (files without upload sidecars)
-3. It monitors for the trigger SSID to disappear, then resumes wardriving automatically
+After startup admin ends, Solo and Core check for the dock network while in standby. Press **Select** to leave startup admin immediately.
 
-**Two-tier operation:**
-- **Tier 1 (no GPS fix):** Connects and serves the web UI only — no upload triggered
-- **Tier 2 (GPS fix + SD card):** Full dock mode — uploads all pending logs to WiGLE and WDGWars
-
-Tier 1 automatically upgrades to Tier 2 if a GPS fix is acquired while docked.
+1. When the device finds the dock network, it connects and opens the web UI.
+2. With a mounted SD card, it automatically uploads pending logs to WiGLE and WDG Wars using the saved credentials. The logs already contain the locations recorded during collection, so the device can sync indoors without a GPS fix.
+3. Each service's upload marker prevents repeat submissions after a successful upload. Once the upload pass ends, the device monitors for departure and resumes wardriving when it leaves the dock network.
 
 Configure the trigger SSID and password in the web UI under **Dock Mode**. The trigger SSID is separate from the boot WiFi network.
 

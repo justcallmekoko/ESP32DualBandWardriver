@@ -4772,7 +4772,6 @@ void WiFiOps::serveConfigPage() {
       dock_state = DOCK_STATE_NONE;
       dock_connect_attempts = dock_depart_count = 0;
       dock_ip = "";
-      dock_webui_only = false;
       dock_depart_time = millis();
       connected_as_client = false;
     }
@@ -5197,15 +5196,13 @@ void WiFiOps::handleDockConnecting() {
     this->serving = true;
     this->last_web_client_activity = millis();
 
-    if (this->dock_webui_only) {
-      // Tier 1: no GPS fix — serve web UI only, skip upload
-      Logger::log(STD_MSG, "[DOCK] Tier 1 — web UI only (no GPS fix)");
-      display.tft->setTextColor(ST77XX_YELLOW, ST77XX_BLACK);
-      display.tft->println("No GPS - web UI only");
-      this->dock_state = DOCK_STATE_MONITORING;
-    } else {
-      // Tier 2: GPS fix — full dock mode
+    if (sd_obj.supported) {
       this->dock_state = DOCK_STATE_UPLOADING;
+    } else {
+      display.tft->println("No SD - web UI only");
+      this->dock_last_scan_time = millis();
+      this->dock_depart_count = 0;
+      this->dock_state = DOCK_STATE_MONITORING;
     }
 
   } else {
@@ -5276,15 +5273,6 @@ void WiFiOps::handleDockMonitoring(uint32_t currentTime) {
   // Keep battery main running so chargeRate sampling fires
   battery.main(currentTime);
 
-  // Tier 1 → Tier 2 upgrade: GPS fix acquired while in web-UI-only mode
-  if (this->dock_webui_only && gps.getFixStatus() && sd_obj.supported) {
-    Logger::log(GUD_MSG, "[DOCK] GPS fix acquired — upgrading Tier 1 -> Tier 2");
-    this->dock_webui_only = false;
-    this->dock_depart_time = millis();
-    this->handleDockUploading();
-    return;
-  }
-
   if (currentTime - this->dock_last_scan_time < DOCK_SCAN_INTERVAL)
     return; // not time yet
 
@@ -5348,7 +5336,7 @@ void WiFiOps::departDock() {
   this->dock_connect_attempts = 0;
   this->dock_depart_count     = 0;
   this->dock_ip               = "";
-  this->dock_webui_only       = false;
+  this->dock_depart_time       = millis();
   g_force_display_redraw = true;
 
   Logger::log(GUD_MSG, "[DOCK] Departed — wardriving resumed");
@@ -5423,30 +5411,20 @@ void WiFiOps::main(uint32_t currentTime, bool in_sd_files) {
     }
     return;
   }
-  // Chunk 6: Standby K1T detection — runs even without GPS fix.
-  // Tier 1 (no GPS): connect + web UI only.
-  // Tier 2 (GPS fix): full dock mode with upload.
-  if (this->current_scan_mode == WIFI_STANDBY &&
-#ifdef C5_BENCH_MODE
-    false && // Bench measurements must not trigger uploads or admin docking.
-#endif
-    this->dock_state == DOCK_STATE_NONE &&
-    this->run_mode == SOLO_MODE &&
-    !in_sd_files) {
-    String trigSSID = settings.loadSetting<String>(TRIGGER_SSID_NAME);
-    if (!trigSSID.isEmpty() &&
+#ifndef C5_BENCH_MODE
+  // After startup admin, either log-owning role can dock while waiting for GPS.
+  if (this->current_scan_mode == WIFI_STANDBY && !in_sd_files &&
+      (this->run_mode == SOLO_MODE || this->run_mode == CORE_MODE) &&
       currentTime - this->standby_scan_time >= STANDBY_SCAN_INTERVAL &&
-      currentTime - this->dock_depart_time >= 60000) { // 60s cooldown after departing
-      this->standby_scan_time = currentTime;
-      //Logger::log(STD_MSG, "Calling scanForTriggerSSID from main");
-      if (this->scanForTriggerSSID()) {
-        Logger::log(STD_MSG, "[DOCK] Trigger SSID found in standby: " + trigSSID);
-        this->dock_webui_only       = !gps.getFixStatus();
-        this->dock_state            = DOCK_STATE_CONNECTING;
-        this->dock_connect_attempts = 0;
-      }
+      (!this->dock_depart_time || currentTime - this->dock_depart_time >= 60000)) {
+    this->standby_scan_time = currentTime;
+    if (this->scanForTriggerSSID()) {
+      Logger::log(STD_MSG, "[DOCK] Trigger SSID found in standby");
+      this->dock_state = DOCK_STATE_CONNECTING;
+      this->dock_connect_attempts = 0;
     }
   }
+#endif
 
   if (this->run_mode == CORE_MODE) {
     if (currentTime - g_last_debug_print >= DEBUG_OUTPUT_DELAY) {
