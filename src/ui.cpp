@@ -175,54 +175,15 @@ void UI::begin() {
     this->current_menu = upload_all_menu.parentMenu;
   });
   this->addNodes(&upload_all_menu, "WiGLE", ST77XX_WHITE, NULL, 0, [this]() {
-    this->setupSDFileList();
-    if (wifi_ops.tryConnectToWiFi()) {
-      delay(1000);
-      for (int i = 0; i < sd_obj.sd_files->size(); i++) {
-        if (sd_obj.sd_files->get(i).startsWith("wardrive_") || sd_obj.sd_files->get(i).startsWith("wigle-")) {
-          Logger::log(STD_MSG, "Uploading " + sd_obj.sd_files->get(i) + "...");
-          wifi_ops.uploadFile("/" + sd_obj.sd_files->get(i), true, WIGLE_UPLOAD);
-        }
-      }
-    }
-    wifi_ops.deinitWiFi();
-    delay(10);
-    wifi_ops.initWiFi();
-    delay(2000);
+    this->uploadLogs(WIGLE_UPLOAD, true);
     this->current_menu = upload_all_menu.parentMenu;
   });
   this->addNodes(&upload_all_menu, "WDGWars", ST77XX_WHITE, NULL, 0, [this]() {
-    this->setupSDFileList();
-    if (wifi_ops.tryConnectToWiFi()) {
-      delay(1000);
-      for (int i = 0; i < sd_obj.sd_files->size(); i++) {
-        if (sd_obj.sd_files->get(i).startsWith("wardrive_") || sd_obj.sd_files->get(i).startsWith("wigle-")) {
-          Logger::log(STD_MSG, "Uploading " + sd_obj.sd_files->get(i) + "...");
-          wifi_ops.uploadFile("/" + sd_obj.sd_files->get(i), true, WDG_UPLOAD);
-        }
-      }
-    }
-    wifi_ops.deinitWiFi();
-    delay(10);
-    wifi_ops.initWiFi();
-    delay(2000);
+    this->uploadLogs(WDG_UPLOAD, true);
     this->current_menu = upload_all_menu.parentMenu;
   });
   this->addNodes(&upload_all_menu, "Both", ST77XX_WHITE, NULL, 0, [this]() {
-    this->setupSDFileList();
-    if (wifi_ops.tryConnectToWiFi()) {
-      delay(1000);
-      for (int i = 0; i < sd_obj.sd_files->size(); i++) {
-        if (sd_obj.sd_files->get(i).startsWith("wardrive_") || sd_obj.sd_files->get(i).startsWith("wigle-")) {
-          Logger::log(STD_MSG, "Uploading " + sd_obj.sd_files->get(i) + "...");
-          wifi_ops.uploadFile("/" + sd_obj.sd_files->get(i), false, BOTH_UPLOAD);
-        }
-      }
-    }
-    wifi_ops.deinitWiFi();
-    delay(10);
-    wifi_ops.initWiFi();
-    delay(2000);
+    this->uploadLogs(BOTH_UPLOAD, true);
     this->current_menu = upload_all_menu.parentMenu;
   });
 
@@ -258,36 +219,15 @@ void UI::begin() {
     this->current_menu = upload_menu.parentMenu;
   });
   this->addNodes(&upload_menu, "WiGLE", ST77XX_WHITE, NULL, 0, [this]() {
-    if (wifi_ops.tryConnectToWiFi()) {
-      delay(1000);
-      wifi_ops.uploadFile("/" + sd_obj.selected_file_name, true, WIGLE_UPLOAD);
-    }
-    wifi_ops.deinitWiFi();
-    delay(10);
-    wifi_ops.initWiFi();
-    delay(2000);
+    this->uploadLogs(WIGLE_UPLOAD, false);
     this->current_menu = upload_menu.parentMenu;
   });
   this->addNodes(&upload_menu, "WDGWars", ST77XX_WHITE, NULL, 0, [this]() {
-    if (wifi_ops.tryConnectToWiFi()) {
-      delay(1000);
-      wifi_ops.uploadFile("/" + sd_obj.selected_file_name, true, WDG_UPLOAD);
-    }
-    wifi_ops.deinitWiFi();
-    delay(10);
-    wifi_ops.initWiFi();
-    delay(2000);
+    this->uploadLogs(WDG_UPLOAD, false);
     this->current_menu = upload_menu.parentMenu;
   });
   this->addNodes(&upload_menu, "Both", ST77XX_WHITE, NULL, 0, [this]() {
-    if (wifi_ops.tryConnectToWiFi()) {
-      delay(1000);
-      wifi_ops.uploadFile("/" + sd_obj.selected_file_name, false, BOTH_UPLOAD);
-    }
-    wifi_ops.deinitWiFi();
-    delay(10);
-    wifi_ops.initWiFi();
-    delay(2000);
+    this->uploadLogs(BOTH_UPLOAD, false);
     this->current_menu = upload_menu.parentMenu;
   });
 
@@ -688,6 +628,24 @@ void UI::debugLogMenu(bool open) {
   Serial.printf("BENCH SD menu open=%u\n", open);
 }
 #endif
+
+void UI::uploadLogs(uint8_t service, bool allFiles) {
+  if (allFiles) setupSDFileList();
+  if (wifi_ops.beginManualUpload()) {
+    const bool retry = service != BOTH_UPLOAD;
+    if (allFiles) {
+      for (int i = 0; i < sd_obj.sd_files->size(); ++i) {
+        const String name = sd_obj.sd_files->get(i);
+        if (name.startsWith("wardrive_") || name.startsWith("wigle-"))
+          wifi_ops.uploadFile("/" + name, retry, service);
+      }
+    } else {
+      wifi_ops.uploadFile("/" + sd_obj.selected_file_name, retry, service);
+    }
+  }
+  wifi_ops.endManualUpload();
+  delay(2000);
+}
 
 void UI::setupSDFileList() {
   sdMenuDirectory.close();

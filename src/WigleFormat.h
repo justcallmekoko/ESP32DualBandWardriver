@@ -2,6 +2,12 @@
 
 #include <stdint.h>
 
+#define WIGLE_EARTH_FIELDS ",star=Sol,body=3,subBody=0"
+#define WIGLE_CSV_PREHEADER(version, model) \
+  "WigleWifi-1.6,appRelease=" version ",model=" model ",release=" version \
+  ",device=" model ",display=SPI TFT,board=ESP32-C5-DevKit,brand=JustCallMeKoko" \
+  WIGLE_EARTH_FIELDS
+
 static const char WIGLE_CSV_COLUMNS[] =
   "MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,"
   "CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,"

@@ -1,3 +1,7 @@
+extern "C" {
+#include <esp_mem.h>
+}
+#include <mbedtls/platform.h>
 #include "RuntimeTiming.h"
 #include "BenchDiagnostics.h"
 #include "QueueHighWater.h"
@@ -25,6 +29,7 @@ extern Switches c_btn;
 #include "ChannelDwell.h"
 #include "CoreChannelPopularity.h"
 #include "WigleFormat.h"
+#include "WigleUploadReader.h"
 #include "CoreBinding.h"
 #include "esp_mac.h"
 #include "esp_heap_caps.h"
@@ -42,6 +47,16 @@ static const uint8_t BROADCAST_MAC[6] = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
 static const char MAGIC[4] = {'E','N','O','W'};
 
 static constexpr uint8_t ESPNOW_CHANNEL = 6;
+static thread_local bool inCsvUpload = false;
+
+static void* allocateTlsMemory(size_t count, size_t bytes) {
+  // The SDK's two full-size TLS record buffers can exhaust contiguous internal RAM.
+  if (inCsvUpload && count == 1 && bytes >= 16 * 1024) {
+    if (void* buffer = heap_caps_calloc(count, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))
+      return buffer;
+  }
+  return esp_mbedtls_mem_calloc(count, bytes);
+}
 static bool collectionTransportReady = false;
 // Main-loop-owned SDK lifecycle, separate from fully configured transport readiness.
 static bool espNowInitialized = false;
@@ -3742,14 +3757,8 @@ bool WiFiOps::startLog(String file_name) {
   // Falls back to base file_name if GPS has no fix yet
   String timestamped_name = file_name;
   if (gps.getFixStatus()) {
-    // Pull raw components from GPS (MicroNMEA provides these individually)
-    // We build the filename ourselves to get proper zero-padding
     char fname[48];
-    // gps.getDatetime() returns "YYYY-M-D H:MM:SS" — not suitable directly,
-    // so we reconstruct from the wardrive line fields via the buffer datetime.
-    // For now use the formatted datetime string and reformat it.
-    // Format stored is "YYYY-M-D H:MM:SS" — parse and reformat.
-    String dt = gps.getDatetime(); // e.g. "2026-5-1 13:34:37"
+    String dt = gps.getDatetime(); // UTC, e.g. "2026-05-01 13:34:37"
     if (dt.length() >= 10) {
       // Extract fields robustly
       int y = dt.substring(0, 4).toInt();
@@ -3780,9 +3789,7 @@ bool WiFiOps::startLog(String file_name) {
     return false;
   }
 
-  String header_line = "WigleWifi-1.6,appRelease=" FIRMWARE_VERSION ",model=" DEVICE_NAME
-                       ",release=" FIRMWARE_VERSION ",device=" DEVICE_NAME
-                       ",display=SPI TFT,board=ESP32-C5-DevKit,brand=JustCallMeKoko\n";
+  String header_line = WIGLE_CSV_PREHEADER(FIRMWARE_VERSION, DEVICE_NAME) "\n";
   header_line += WIGLE_CSV_COLUMNS;
   if (!buffer.append(header_line + "\n")) return false;
   collectionLogStarted = true;
@@ -3801,12 +3808,6 @@ void WiFiOps::initWiFi(bool set_country) {
   WiFi.STA.begin();
   WiFi.setBandMode(WIFI_BAND_MODE_AUTO);
   delay(100);
-}
-
-void WiFiOps::deinitWiFi() {
-  WiFi.disconnect(true, true);
-  WiFi.mode(WIFI_OFF);
-
 }
 
 bool WiFiOps::deinitBLE() {
@@ -3963,6 +3964,25 @@ void WiFiOps::startAccessPoint() {
 }
 
 bool WiFiOps::wigleUpload(String path) { return sendCsvUpload(path, true); }
+
+bool WiFiOps::beginManualUpload() {
+  if (isDocked()) return WiFi.status() == WL_CONNECTED;
+  if (!deinitBLE()) return false;
+  if (run_mode == SOLO_MODE) serviceSoloBle(SoloBleDepth);
+  if (!stopCollectionTransport() || !WiFi.mode(WIFI_OFF)) return false;
+  WiFi.scanDelete();
+  return tryConnectToWiFi();
+}
+
+void WiFiOps::endManualUpload() {
+  if (isDocked()) return;
+  const bool ready = resumeCollectionRadio() && (!roleUsesBle(run_mode) || initBLE());
+  if (!ready) {
+    roleTransitionFailed = true;
+    Logger::log(WARN_MSG, "Collection radio unavailable after upload");
+    display.drawCenteredText("Radio resume failed", true);
+  }
+}
 bool WiFiOps::wdgwarsUpload(String path) { return sendCsvUpload(path, false); }
 
 bool WiFiOps::sendCsvUpload(const String& path, bool wigle) {
@@ -3979,17 +3999,24 @@ bool WiFiOps::sendCsvUpload(const String& path, bool wigle) {
 
   auto run = [](void* arg) {
     auto& upload = *static_cast<Upload*>(arg);
+    inCsvUpload = true;
     upload.ok = upload.wifi.runCsvUpload(upload.path, upload.wigle);
+    inCsvUpload = false;
     xSemaphoreGive(upload.done);
-    vTaskDelete(nullptr);
+    vTaskSuspend(nullptr);  // The waiting caller releases this stack before the next service.
   };
-  if (xTaskCreate(run, "csvUpload", 16 * 1024, &job, 1, nullptr) != pdPASS) {
+  TaskHandle_t worker = nullptr;
+  if (xTaskCreate(run, "csvUpload", 16 * 1024, &job, 1, &worker) != pdPASS) {
+    Serial.printf("UPLOAD worker allocation failed: internal free=%u largest=%u\n",
+      unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+      unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
     uploadResult[wigle ? WIGLE_UPLOAD : WDG_UPLOAD] = "Low memory";
     return false;
   }
   // The caller retains exclusive use of the SD file, screen and network client
   // for this synchronous operation until the upload task has finished with them.
   xSemaphoreTake(job.done, portMAX_DELAY);
+  vTaskDelete(worker);
   return job.ok;
 }
 
@@ -4013,10 +4040,13 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
     authorization = "X-API-Key: " + key;
   }
 
-  const uint32_t rawSize = file.size();
+  const uint32_t fileSize = file.size();
+  uint32_t rawSize = fileSize;
+  WigleUploadReader<File> source(file);
+  if (!source.prepare(wigle, rawSize)) return fail("SD read failed");
   std::unique_ptr<tdefl_compressor, decltype(&free)> encoder(
     static_cast<tdefl_compressor*>(heap_caps_malloc(sizeof(tdefl_compressor), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)), &free);
-  auto read = [&](uint8_t* dst, size_t n) { return file.read(dst, n); };
+  auto read = [&](uint8_t* dst, size_t n) { return source.read(dst, n); };
   uint64_t compressed = 0;
   uint32_t originalCrc = 0;
   bool gz = false;
@@ -4025,9 +4055,9 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
     if (!gzipCsv(*encoder, rawSize, read, count, originalCrc)) return fail("SD/gzip failed");
     gz = compressed < rawSize;
   }
-  // Larger back-to-back writes stalled on the tested WiGLE connection.
-  // WDG Wars accepted an uninterrupted stream using the SDK's 4 KiB writes.
-  const size_t writeLimit = wigle ? 768 : 4096;
+  // Pace TLS writes for both services. Back-to-back 4 KiB records can stall
+  // a large upload even after the connection and initial writes succeed.
+  constexpr size_t writeLimit = 768;
   auto sendBytes = [&](const uint8_t* bytes, size_t length) {
     while (length) {
       const size_t count = std::min(length, writeLimit);
@@ -4035,7 +4065,7 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
       if (!written || written > count) return false;
       bytes += written;
       length -= written;
-      if (wigle) delay(25);
+      delay(25);
     }
     return true;
   };
@@ -4044,7 +4074,7 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
   };
   const String boundary = "----ESP32BOUNDARY";
   for (;;) {
-    if (!file.seek(0) || file.size() != rawSize) return fail("SD file changed");
+    if (!source.rewind() || file.size() != fileSize) return fail("SD file changed");
     String name = path.substring(path.lastIndexOf('/') + 1);
     if (gz) {
       if (name.endsWith(".log")) name.remove(name.length() - 4);
@@ -4068,20 +4098,28 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
       // Retry a transient connection failure before any file bytes have been sent.
       client->stop();
       delay(300);
-      if (!client->connect(host, 443)) return fail("Connect failed");
+      if (!client->connect(host, 443)) {
+        char detail[64] = {};
+        const int error = client->lastError(detail, sizeof(detail));
+        Serial.printf("UPLOAD %s connect failed: TLS=%d %s largest=%u\n", host, error, detail,
+          unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+        client->stop();
+        return fail(error == MBEDTLS_ERR_SSL_ALLOC_FAILED ? "TLS low memory" : "Connect failed");
+      }
     }
     Serial.printf("UPLOAD %s %s source=%lu payload=%lu\n", host, gz ? "gzip" : "plain",
                   (unsigned long)rawSize, (unsigned long)body);
+    display.drawUploadProgress(0);
     bool ok = sendText(header) && sendText(pre);
     uint32_t sent = 0;
-    int lastPercent = -1;
+    int lastPercent = 0;
     auto send = [&](const uint8_t* data, size_t n) {
       if (n > body - sent || !sendBytes(data,n)) return false;
       sent += n;
       int percent = body ? int(uint64_t(sent) * 100 / body) : 100;
       if (percent != lastPercent) {
         lastPercent = percent;
-        display.drawCenteredText(String(percent) + "%", false);
+        display.drawUploadProgress(percent);
       }
       return true;
     };
@@ -4114,17 +4152,19 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
     int firstSpace = response.indexOf(' ');
     int status = response.startsWith("HTTP/") && firstSpace > 0 ? response.substring(firstSpace+1,firstSpace+4).toInt() : 0;
     int separator = response.indexOf("\r\n\r\n");
-    String payload = separator >= 0 ? response.substring(separator+4) : String();
+    // Parse the body in place to avoid a second heap allocation for the reply.
+    char* payload = separator >= 0 ? response.begin() + separator + 4 : nullptr;
     if (gz && (status == 415 || ((status == 400 || status == 422) &&
-          (payload.indexOf("unsupported") >= 0 || payload.indexOf("Unsupported") >= 0) &&
-          (payload.indexOf("format") >= 0 || payload.indexOf("extension") >= 0 ||
-           payload.indexOf("media type") >= 0 || payload.indexOf("file type") >= 0)))) {
+          payload && (strstr(payload, "unsupported") || strstr(payload, "Unsupported")) &&
+          (strstr(payload, "format") || strstr(payload, "extension") ||
+           strstr(payload, "media type") || strstr(payload, "file type"))))) {
       gz = false;
       continue;
     }
     StaticJsonDocument<96> filter, result;
     filter[wigle ? "success" : "ok"] = true;
-    bool parsed = !deserializeJson(result, payload.c_str(), DeserializationOption::Filter(filter));
+    if (wigle && status == 400) filter["message"] = true;
+    bool parsed = payload && !deserializeJson(result, payload, DeserializationOption::Filter(filter));
     ok = separator >= 0 && status >= 200 && status < 300 &&
          ((!wigle && status == 202) || (parsed && result[wigle ? "success" : "ok"].as<bool>()));
     if (ok) resultText = "OK";
@@ -4134,6 +4174,15 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
     else if (status == 429) resultText = "429 rate limited";
     else if (status >= 200 && status < 300) resultText = String(status) + " unconfirmed";
     else resultText = String("HTTP ") + status;
+    if (wigle && status == 400 && parsed) {
+      const char* message = result["message"] | "";
+      if (*message) resultText += " - ";
+      // This text is also shown in the admin page. Keep it bounded and plain.
+      for (unsigned i = 0; i < 80 && message[i]; ++i) {
+        const char c = message[i];
+        resultText += (c >= ' ' && c <= '~' && c != '<' && c != '>' && c != '&') ? c : ' ';
+      }
+    }
     Serial.printf("UPLOAD result service=%s encoding=%s http=%d confirmed=%u\n",
                   wigle ? "WiGLE" : "WDG", gz ? "gzip" : "plain", status, unsigned(ok));
     return ok;
@@ -4723,7 +4772,6 @@ void WiFiOps::serveConfigPage() {
       dock_state = DOCK_STATE_NONE;
       dock_connect_attempts = dock_depart_count = 0;
       dock_ip = "";
-      dock_webui_only = false;
       dock_depart_time = millis();
       connected_as_client = false;
     }
@@ -4938,6 +4986,9 @@ void WiFiOps::runStartupAdmin() {
 }
 
 bool WiFiOps::begin(bool skip_admin) {
+#if defined(CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC)
+  if (psramFound()) mbedtls_platform_set_calloc_free(allocateTlsMemory, esp_mbedtls_mem_free);
+#endif
 #ifdef C5_BENCH_MODE
   skip_admin = true;
 #endif
@@ -5145,15 +5196,13 @@ void WiFiOps::handleDockConnecting() {
     this->serving = true;
     this->last_web_client_activity = millis();
 
-    if (this->dock_webui_only) {
-      // Tier 1: no GPS fix — serve web UI only, skip upload
-      Logger::log(STD_MSG, "[DOCK] Tier 1 — web UI only (no GPS fix)");
-      display.tft->setTextColor(ST77XX_YELLOW, ST77XX_BLACK);
-      display.tft->println("No GPS - web UI only");
-      this->dock_state = DOCK_STATE_MONITORING;
-    } else {
-      // Tier 2: GPS fix — full dock mode
+    if (sd_obj.supported) {
       this->dock_state = DOCK_STATE_UPLOADING;
+    } else {
+      display.tft->println("No SD - web UI only");
+      this->dock_last_scan_time = millis();
+      this->dock_depart_count = 0;
+      this->dock_state = DOCK_STATE_MONITORING;
     }
 
   } else {
@@ -5224,15 +5273,6 @@ void WiFiOps::handleDockMonitoring(uint32_t currentTime) {
   // Keep battery main running so chargeRate sampling fires
   battery.main(currentTime);
 
-  // Tier 1 → Tier 2 upgrade: GPS fix acquired while in web-UI-only mode
-  if (this->dock_webui_only && gps.getFixStatus() && sd_obj.supported) {
-    Logger::log(GUD_MSG, "[DOCK] GPS fix acquired — upgrading Tier 1 -> Tier 2");
-    this->dock_webui_only = false;
-    this->dock_depart_time = millis();
-    this->handleDockUploading();
-    return;
-  }
-
   if (currentTime - this->dock_last_scan_time < DOCK_SCAN_INTERVAL)
     return; // not time yet
 
@@ -5296,7 +5336,7 @@ void WiFiOps::departDock() {
   this->dock_connect_attempts = 0;
   this->dock_depart_count     = 0;
   this->dock_ip               = "";
-  this->dock_webui_only       = false;
+  this->dock_depart_time       = millis();
   g_force_display_redraw = true;
 
   Logger::log(GUD_MSG, "[DOCK] Departed — wardriving resumed");
@@ -5371,30 +5411,20 @@ void WiFiOps::main(uint32_t currentTime, bool in_sd_files) {
     }
     return;
   }
-  // Chunk 6: Standby K1T detection — runs even without GPS fix.
-  // Tier 1 (no GPS): connect + web UI only.
-  // Tier 2 (GPS fix): full dock mode with upload.
-  if (this->current_scan_mode == WIFI_STANDBY &&
-#ifdef C5_BENCH_MODE
-    false && // Bench measurements must not trigger uploads or admin docking.
-#endif
-    this->dock_state == DOCK_STATE_NONE &&
-    this->run_mode == SOLO_MODE &&
-    !in_sd_files) {
-    String trigSSID = settings.loadSetting<String>(TRIGGER_SSID_NAME);
-    if (!trigSSID.isEmpty() &&
+#ifndef C5_BENCH_MODE
+  // After startup admin, either log-owning role can dock while waiting for GPS.
+  if (this->current_scan_mode == WIFI_STANDBY && !in_sd_files &&
+      (this->run_mode == SOLO_MODE || this->run_mode == CORE_MODE) &&
       currentTime - this->standby_scan_time >= STANDBY_SCAN_INTERVAL &&
-      currentTime - this->dock_depart_time >= 60000) { // 60s cooldown after departing
-      this->standby_scan_time = currentTime;
-      //Logger::log(STD_MSG, "Calling scanForTriggerSSID from main");
-      if (this->scanForTriggerSSID()) {
-        Logger::log(STD_MSG, "[DOCK] Trigger SSID found in standby: " + trigSSID);
-        this->dock_webui_only       = !gps.getFixStatus();
-        this->dock_state            = DOCK_STATE_CONNECTING;
-        this->dock_connect_attempts = 0;
-      }
+      (!this->dock_depart_time || currentTime - this->dock_depart_time >= 60000)) {
+    this->standby_scan_time = currentTime;
+    if (this->scanForTriggerSSID()) {
+      Logger::log(STD_MSG, "[DOCK] Trigger SSID found in standby");
+      this->dock_state = DOCK_STATE_CONNECTING;
+      this->dock_connect_attempts = 0;
     }
   }
+#endif
 
   if (this->run_mode == CORE_MODE) {
     if (currentTime - g_last_debug_print >= DEBUG_OUTPUT_DELAY) {

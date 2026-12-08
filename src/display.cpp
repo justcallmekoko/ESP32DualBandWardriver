@@ -53,6 +53,16 @@ void Display::drawCenteredText(String text, bool centerVertically) {
   tft->print(text);
 }
 
+void Display::drawUploadProgress(unsigned percent) {
+  char label[5];
+  snprintf(label, sizeof(label), "%3u%%", percent > 100 ? 100 : percent);
+  constexpr int cellWidth = 12;  // Four opaque 2x text cells below the service name.
+  constexpr int left = (TFT_WIDTH - 4 * cellWidth) / 2;
+  constexpr int top = TFT_HEIGHT / 2 + SMALL_CHAR_HEIGHT;
+  for (int i = 0; i < 4; ++i)
+    tft->drawChar(left + i * cellWidth, top, label[i], ST77XX_WHITE, ST77XX_BLACK, 2);
+}
+
 void Display::ctrlBacklight(bool on) {
   if (on)
     digitalWrite(TFT_BL, ON);
