@@ -58,6 +58,9 @@ int main() {
   assert(core.size() == 4 && core.hits(1) == 0);
 
   size_t columns = 1;
+  assert(strcmp(WIGLE_CSV_PREHEADER("v2.5.1", "Test"),
+    "WigleWifi-1.6,appRelease=v2.5.1,model=Test,release=v2.5.1,device=Test,"
+    "display=SPI TFT,board=ESP32-C5-DevKit,brand=JustCallMeKoko,star=Sol,body=3,subBody=0") == 0);
   for (const char* cursor = WIGLE_CSV_COLUMNS; *cursor; ++cursor)
     if (*cursor == ',') ++columns;
   assert(columns == 14);

@@ -25,6 +25,7 @@ extern Switches c_btn;
 #include "ChannelDwell.h"
 #include "CoreChannelPopularity.h"
 #include "WigleFormat.h"
+#include "WigleUploadReader.h"
 #include "CoreBinding.h"
 #include "esp_mac.h"
 #include "esp_heap_caps.h"
@@ -3742,14 +3743,8 @@ bool WiFiOps::startLog(String file_name) {
   // Falls back to base file_name if GPS has no fix yet
   String timestamped_name = file_name;
   if (gps.getFixStatus()) {
-    // Pull raw components from GPS (MicroNMEA provides these individually)
-    // We build the filename ourselves to get proper zero-padding
     char fname[48];
-    // gps.getDatetime() returns "YYYY-M-D H:MM:SS" — not suitable directly,
-    // so we reconstruct from the wardrive line fields via the buffer datetime.
-    // For now use the formatted datetime string and reformat it.
-    // Format stored is "YYYY-M-D H:MM:SS" — parse and reformat.
-    String dt = gps.getDatetime(); // e.g. "2026-5-1 13:34:37"
+    String dt = gps.getDatetime(); // UTC, e.g. "2026-05-01 13:34:37"
     if (dt.length() >= 10) {
       // Extract fields robustly
       int y = dt.substring(0, 4).toInt();
@@ -3780,9 +3775,7 @@ bool WiFiOps::startLog(String file_name) {
     return false;
   }
 
-  String header_line = "WigleWifi-1.6,appRelease=" FIRMWARE_VERSION ",model=" DEVICE_NAME
-                       ",release=" FIRMWARE_VERSION ",device=" DEVICE_NAME
-                       ",display=SPI TFT,board=ESP32-C5-DevKit,brand=JustCallMeKoko\n";
+  String header_line = WIGLE_CSV_PREHEADER(FIRMWARE_VERSION, DEVICE_NAME) "\n";
   header_line += WIGLE_CSV_COLUMNS;
   if (!buffer.append(header_line + "\n")) return false;
   collectionLogStarted = true;
@@ -3801,12 +3794,6 @@ void WiFiOps::initWiFi(bool set_country) {
   WiFi.STA.begin();
   WiFi.setBandMode(WIFI_BAND_MODE_AUTO);
   delay(100);
-}
-
-void WiFiOps::deinitWiFi() {
-  WiFi.disconnect(true, true);
-  WiFi.mode(WIFI_OFF);
-
 }
 
 bool WiFiOps::deinitBLE() {
@@ -3963,6 +3950,25 @@ void WiFiOps::startAccessPoint() {
 }
 
 bool WiFiOps::wigleUpload(String path) { return sendCsvUpload(path, true); }
+
+bool WiFiOps::beginManualUpload() {
+  if (isDocked()) return WiFi.status() == WL_CONNECTED;
+  if (!deinitBLE()) return false;
+  if (run_mode == SOLO_MODE) serviceSoloBle(SoloBleDepth);
+  if (!stopCollectionTransport() || !WiFi.mode(WIFI_OFF)) return false;
+  WiFi.scanDelete();
+  return tryConnectToWiFi();
+}
+
+void WiFiOps::endManualUpload() {
+  if (isDocked()) return;
+  const bool ready = resumeCollectionRadio() && (!roleUsesBle(run_mode) || initBLE());
+  if (!ready) {
+    roleTransitionFailed = true;
+    Logger::log(WARN_MSG, "Collection radio unavailable after upload");
+    display.drawCenteredText("Radio resume failed", true);
+  }
+}
 bool WiFiOps::wdgwarsUpload(String path) { return sendCsvUpload(path, false); }
 
 bool WiFiOps::sendCsvUpload(const String& path, bool wigle) {
@@ -3981,15 +3987,20 @@ bool WiFiOps::sendCsvUpload(const String& path, bool wigle) {
     auto& upload = *static_cast<Upload*>(arg);
     upload.ok = upload.wifi.runCsvUpload(upload.path, upload.wigle);
     xSemaphoreGive(upload.done);
-    vTaskDelete(nullptr);
+    vTaskSuspend(nullptr);  // The waiting caller releases this stack before the next service.
   };
-  if (xTaskCreate(run, "csvUpload", 16 * 1024, &job, 1, nullptr) != pdPASS) {
+  TaskHandle_t worker = nullptr;
+  if (xTaskCreate(run, "csvUpload", 16 * 1024, &job, 1, &worker) != pdPASS) {
+    Serial.printf("UPLOAD worker allocation failed: internal free=%u largest=%u\n",
+      unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+      unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
     uploadResult[wigle ? WIGLE_UPLOAD : WDG_UPLOAD] = "Low memory";
     return false;
   }
   // The caller retains exclusive use of the SD file, screen and network client
   // for this synchronous operation until the upload task has finished with them.
   xSemaphoreTake(job.done, portMAX_DELAY);
+  vTaskDelete(worker);
   return job.ok;
 }
 
@@ -4013,10 +4024,13 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
     authorization = "X-API-Key: " + key;
   }
 
-  const uint32_t rawSize = file.size();
+  const uint32_t fileSize = file.size();
+  uint32_t rawSize = fileSize;
+  WigleUploadReader<File> source(file);
+  if (!source.prepare(wigle, rawSize)) return fail("SD read failed");
   std::unique_ptr<tdefl_compressor, decltype(&free)> encoder(
     static_cast<tdefl_compressor*>(heap_caps_malloc(sizeof(tdefl_compressor), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)), &free);
-  auto read = [&](uint8_t* dst, size_t n) { return file.read(dst, n); };
+  auto read = [&](uint8_t* dst, size_t n) { return source.read(dst, n); };
   uint64_t compressed = 0;
   uint32_t originalCrc = 0;
   bool gz = false;
@@ -4044,7 +4058,7 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
   };
   const String boundary = "----ESP32BOUNDARY";
   for (;;) {
-    if (!file.seek(0) || file.size() != rawSize) return fail("SD file changed");
+    if (!source.rewind() || file.size() != fileSize) return fail("SD file changed");
     String name = path.substring(path.lastIndexOf('/') + 1);
     if (gz) {
       if (name.endsWith(".log")) name.remove(name.length() - 4);
@@ -4068,7 +4082,14 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
       // Retry a transient connection failure before any file bytes have been sent.
       client->stop();
       delay(300);
-      if (!client->connect(host, 443)) return fail("Connect failed");
+      if (!client->connect(host, 443)) {
+        char detail[64] = {};
+        const int error = client->lastError(detail, sizeof(detail));
+        Serial.printf("UPLOAD %s connect failed: TLS=%d %s largest=%u\n", host, error, detail,
+          unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+        client->stop();
+        return fail("Connect failed");
+      }
     }
     Serial.printf("UPLOAD %s %s source=%lu payload=%lu\n", host, gz ? "gzip" : "plain",
                   (unsigned long)rawSize, (unsigned long)body);
@@ -4114,17 +4135,19 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
     int firstSpace = response.indexOf(' ');
     int status = response.startsWith("HTTP/") && firstSpace > 0 ? response.substring(firstSpace+1,firstSpace+4).toInt() : 0;
     int separator = response.indexOf("\r\n\r\n");
-    String payload = separator >= 0 ? response.substring(separator+4) : String();
+    // Parse the body in place to avoid a second heap allocation for the reply.
+    char* payload = separator >= 0 ? response.begin() + separator + 4 : nullptr;
     if (gz && (status == 415 || ((status == 400 || status == 422) &&
-          (payload.indexOf("unsupported") >= 0 || payload.indexOf("Unsupported") >= 0) &&
-          (payload.indexOf("format") >= 0 || payload.indexOf("extension") >= 0 ||
-           payload.indexOf("media type") >= 0 || payload.indexOf("file type") >= 0)))) {
+          payload && (strstr(payload, "unsupported") || strstr(payload, "Unsupported")) &&
+          (strstr(payload, "format") || strstr(payload, "extension") ||
+           strstr(payload, "media type") || strstr(payload, "file type"))))) {
       gz = false;
       continue;
     }
     StaticJsonDocument<96> filter, result;
     filter[wigle ? "success" : "ok"] = true;
-    bool parsed = !deserializeJson(result, payload.c_str(), DeserializationOption::Filter(filter));
+    if (wigle && status == 400) filter["message"] = true;
+    bool parsed = payload && !deserializeJson(result, payload, DeserializationOption::Filter(filter));
     ok = separator >= 0 && status >= 200 && status < 300 &&
          ((!wigle && status == 202) || (parsed && result[wigle ? "success" : "ok"].as<bool>()));
     if (ok) resultText = "OK";
@@ -4134,6 +4157,15 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
     else if (status == 429) resultText = "429 rate limited";
     else if (status >= 200 && status < 300) resultText = String(status) + " unconfirmed";
     else resultText = String("HTTP ") + status;
+    if (wigle && status == 400 && parsed) {
+      const char* message = result["message"] | "";
+      if (*message) resultText += " - ";
+      // This text is also shown in the admin page. Keep it bounded and plain.
+      for (unsigned i = 0; i < 80 && message[i]; ++i) {
+        const char c = message[i];
+        resultText += (c >= ' ' && c <= '~' && c != '<' && c != '>' && c != '&') ? c : ' ';
+      }
+    }
     Serial.printf("UPLOAD result service=%s encoding=%s http=%d confirmed=%u\n",
                   wigle ? "WiGLE" : "WDG", gz ? "gzip" : "plain", status, unsigned(ok));
     return ok;
