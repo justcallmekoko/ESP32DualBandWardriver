@@ -305,7 +305,7 @@ class WiFiOps
     bool uploadFile(String filePath,
                     bool retry = false,
                     uint8_t upload_type = WIGLE_UPLOAD, bool* paused = nullptr);       // upload to both services (sidecar-aware)
-    void uploadAllPending();                   // scan SD and upload all files missing sidecars
+    void uploadAllPending(uint8_t service = BOTH_UPLOAD, bool menuFilesOnly = false);                   // scan SD and upload all files missing sidecars
     void setCurrentScanMode(uint8_t scan_mode);
     uint8_t getCurrentScanMode();
     void setTotalNetCount(uint32_t count);

@@ -9,7 +9,7 @@ parser.add_argument("--compiler", default="g++")
 parser.add_argument("--compiler-arg", action="append", default=[])
 args = parser.parse_args()
 source = (Path(__file__).resolve().parents[1] / "src/WiFiOps.cpp").read_text(encoding="utf8")
-methods = source[source.index("WiFiOps::UploadMark WiFiOps::readUploadMark"):source.index("// Scan the SD card root for all .log files")]
+methods = source[source.index("WiFiOps::UploadMark WiFiOps::readUploadMark"):source.index("// ============================================================",source.index("void WiFiOps::uploadAllPending("))]
 fixture = r"""
 #include <cassert>
 #include <cstdio>
@@ -17,6 +17,7 @@ fixture = r"""
 #include <cstring>
 #include <algorithm>
 #include <string>
+#include <vector>
 #include <initializer_list>
 #include <cstdint>
 struct String : std::string {
@@ -24,16 +25,22 @@ struct String : std::string {
  String(const std::string& s):std::string(s){}
  bool isEmpty() const {return empty();}
  bool startsWith(const char* s) const {return find(s)==0;}
+ bool endsWith(const char* s) const {size_t n=std::strlen(s);return size()>=n && compare(size()-n,n,s)==0;}
 };
 enum {WIGLE_UPLOAD,WDG_UPLOAD,BOTH_UPLOAD,ST77XX_WHITE,ST77XX_BLACK,STD_MSG,GUD_MSG,WARN_MSG,FILE_WRITE};
 const char* LOG_FILE_NAME="drive";
 std::map<String,String> files;
+std::vector<String> directory;
+struct {bool supported=true;} sd_obj;
 bool allowRename=true, allowRoll=true;
 struct File {
  String path; size_t pos=0;
+ File openNextFile(){return pos<directory.size()?File{directory[pos++]}:File{};}
+ String name(){return path.substr(1);}
+ bool isDirectory(){return path=="/";}
  bool seek(size_t offset){pos=offset;return true;}
  size_t read(uint8_t* dst,size_t count){size_t n=std::min(count,size()-pos);std::memcpy(dst,files.at(path).data()+pos,n);pos+=n;return n;}
- explicit operator bool() const {return files.count(path);}
+ explicit operator bool() const {return path=="/" || files.count(path);}
  size_t size() const {return files.at(path).size();}
  String readStringUntil(char c){return files.at(path).substr(0,files.at(path).find(c));}
  String readString(){return files.at(path);}
@@ -42,12 +49,12 @@ struct File {
 };
 struct {
  File open(String path,int mode=0){if(mode==FILE_WRITE)files[path]="";return {path};}
- bool exists(const String& path){return files.count(path);}
+ bool exists(const String& path){return path=="/" || files.count(path);}
  bool remove(const String& path){return files.erase(path);}
  bool rename(const String& from,const String& to){if(!allowRename)return false;files[to]=files.at(from);files.erase(from);return true;}
 } SD;
 struct {String active;String getFileName(){return active;} bool flushPending(){return true;}} buffer;
-struct TFT {void setTextSize(int){} void setCursor(int,int){} void setTextColor(int,int){} void println(const String&){} } tft;
+struct TFT {void setTextSize(int){} void setCursor(int,int){} void setTextColor(int,int){} void println(const String&){} template<class... A> void printf(const char*, A...){} } tft;
 struct {TFT* tft; void clearScreen(){} void drawCenteredText(const String&, bool){} } display{&tft};
 struct Logger{static void log(int,const String&){}};
 void delay(int){}
@@ -64,6 +71,7 @@ void mbedtls_sha256_free(mbedtls_sha256_context*){}
 SIGNATURE_IMPLEMENTATION
 struct WiFiOps {
  enum class UploadMark{Missing,Matches,Legacy};
+ String dock_ip; void uploadAllPending(uint8_t,bool);
  String uploadReceipt,uploadResult[2],reply[2]={"Accepted","Accepted"}; uint32_t rateLimitUntil[2]{};
  unsigned sends[2]{};
  bool startLog(const char*){if(!allowRoll)return false;buffer.active="/new.log";return true;}
@@ -100,6 +108,16 @@ int main(){
  w.reply[0]="Outcome unknown";assert(!w.uploadFile(p,true,WIGLE_UPLOAD));
  unsigned uncertain=w.sends[0];assert(!w.uploadFile(p,false,WIGLE_UPLOAD));assert(w.sends[0]==uncertain);
  w.reply[0]="Accepted";assert(w.uploadFile(p,true,WIGLE_UPLOAD));assert(w.sends[0]==uncertain+1);
+ for(int i=0;i<6;++i){
+   String path="/wardrive_"+std::to_string(i)+".log"; directory.push_back(path);
+   files[path]=i==5?"pre\nheading\nrow":"pre\nheading\n";
+ }
+ directory.push_back("/unrelated.log");files[directory.back()]="pre\nheading\nother";
+ unsigned old0=w.sends[0], old1=w.sends[1];buffer.active=directory[4];
+ w.uploadAllPending(BOTH_UPLOAD,true);
+ assert(w.sends[0]==old0+1 && w.sends[1]==old1+1 && buffer.active==directory[4]);
+ w.uploadAllPending(BOTH_UPLOAD,true);assert(w.sends[0]==old0+1 && w.sends[1]==old1+1);
+ w.uploadAllPending(WDG_UPLOAD,false);assert(w.sends[0]==old0+1 && w.sends[1]==old1+2);
 }
 """
 args.out.mkdir(exist_ok=True, parents=True)

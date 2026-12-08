@@ -176,18 +176,16 @@ void UI::begin() {
   this->addNodes(&upload_all_menu, "Back", ST77XX_WHITE, NULL, 0, [this]() {
     this->current_menu = upload_all_menu.parentMenu;
   });
-  this->addNodes(&upload_all_menu, "WiGLE", ST77XX_WHITE, NULL, 0, [this]() {
-    this->uploadLogs(WIGLE_UPLOAD, true);
-    this->current_menu = upload_all_menu.parentMenu;
-  });
-  this->addNodes(&upload_all_menu, "WDGWars", ST77XX_WHITE, NULL, 0, [this]() {
-    this->uploadLogs(WDG_UPLOAD, true);
-    this->current_menu = upload_all_menu.parentMenu;
-  });
-  this->addNodes(&upload_all_menu, "Both", ST77XX_WHITE, NULL, 0, [this]() {
-    this->uploadLogs(BOTH_UPLOAD, true);
-    this->current_menu = upload_all_menu.parentMenu;
-  });
+  auto addUpload = [this](const char* label, uint8_t service, bool all, bool resend = false) {
+    Menu* menu = all ? &upload_all_menu : &upload_menu;
+    addNodes(menu, label, ST77XX_WHITE, NULL, 0, [this, service, all, resend]() {
+      uploadLogs(service, all, resend);
+      current_menu = all ? upload_all_menu.parentMenu : upload_menu.parentMenu;
+    });
+  };
+  addUpload("WiGLE", WIGLE_UPLOAD, true);
+  addUpload("WDGWars", WDG_UPLOAD, true);
+  addUpload("Both", BOTH_UPLOAD, true);
 
   this->addNodes(&action_menu, "Back", ST77XX_WHITE, NULL, 0, [this]() {
     this->current_menu = action_menu.parentMenu;
@@ -224,27 +222,11 @@ void UI::begin() {
   this->addNodes(&upload_menu, "Back", ST77XX_WHITE, NULL, 0, [this]() {
     this->current_menu = upload_menu.parentMenu;
   });
-  this->addNodes(&upload_menu, "WiGLE", ST77XX_WHITE, NULL, 0, [this]() {
-    this->uploadLogs(WIGLE_UPLOAD, false);
-    this->current_menu = upload_menu.parentMenu;
-  });
-  this->addNodes(&upload_menu, "WDGWars", ST77XX_WHITE, NULL, 0, [this]() {
-    this->uploadLogs(WDG_UPLOAD, false);
-    this->current_menu = upload_menu.parentMenu;
-  });
-  this->addNodes(&upload_menu, "Both", ST77XX_WHITE, NULL, 0, [this]() {
-    this->uploadLogs(BOTH_UPLOAD, false);
-    this->current_menu = upload_menu.parentMenu;
-  });
-
-  this->addNodes(&upload_menu, "Resend WiGLE", ST77XX_WHITE, NULL, 0, [this]() {
-    uploadLogs(WIGLE_UPLOAD, false, true);
-    current_menu = upload_menu.parentMenu;
-  });
-  this->addNodes(&upload_menu, "Resend WDG", ST77XX_WHITE, NULL, 0, [this]() {
-    uploadLogs(WDG_UPLOAD, false, true);
-    current_menu = upload_menu.parentMenu;
-  });
+  addUpload("WiGLE", WIGLE_UPLOAD, false);
+  addUpload("WDGWars", WDG_UPLOAD, false);
+  addUpload("Both", BOTH_UPLOAD, false);
+  addUpload("Resend WiGLE", WIGLE_UPLOAD, false, true);
+  addUpload("Resend WDG", WDG_UPLOAD, false, true);
 
   // Mode Menu
   this->addNodes(&mode_menu, "Back", ST77XX_WHITE, NULL, 0, [this]() {
@@ -645,20 +627,15 @@ void UI::debugLogMenu(bool open) {
 #endif
 
 void UI::uploadLogs(uint8_t service, bool allFiles, bool retry) {
-  if (allFiles) setupSDFileList();
+  sdMenuDirectory.close();
+  sd_file_menu.list->clear();
+  sd_obj.sd_files->clear();
   if (wifi_ops.beginManualUpload()) {
-    bool paused[2]{};
-    if (allFiles) {
-      for (int i = 0; i < sd_obj.sd_files->size(); ++i) {
-        const String name = sd_obj.sd_files->get(i);
-        if (name.startsWith("wardrive_") || name.startsWith("wigle-"))
-          wifi_ops.uploadFile("/" + name, retry, service, paused);
-      }
-    } else {
-      wifi_ops.uploadFile("/" + sd_obj.selected_file_name, retry, service);
-    }
+    if (allFiles) wifi_ops.uploadAllPending(service, true);
+    else wifi_ops.uploadFile("/" + sd_obj.selected_file_name, retry, service);
   }
   wifi_ops.endManualUpload();
+  buildSDFileMenu();
   delay(2000);
 }
 
