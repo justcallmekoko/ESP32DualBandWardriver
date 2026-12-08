@@ -20,6 +20,7 @@ extern "C" {
 #include "NodeAssignment.h"
 #include "WiFiOps.h"
 #include "UploadGzip.h"
+#include "UploadReply.h"
 #include "BleFixTrial.h"
 #include "Switches.h"
 extern Switches c_btn;
@@ -4033,11 +4034,6 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
   uint64_t compressed = 0;
   uint32_t originalCrc = 0;
   bool gz = false;
-  if (encoder && rawSize) {
-    auto count = [&](const uint8_t*, size_t n) { compressed += n; return true; };
-    if (!gzipCsv(*encoder, rawSize, read, count, originalCrc)) return fail("SD/gzip failed");
-    gz = compressed < rawSize;
-  }
   // Pace TLS writes for both services. Back-to-back 4 KiB records can stall
   // a large upload even after the connection and initial writes succeed.
   constexpr size_t writeLimit = 768;
@@ -4055,6 +4051,33 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
   auto sendText = [&](const String& text) {
     return sendBytes(reinterpret_cast<const uint8_t*>(text.c_str()), text.length());
   };
+  uint32_t body = 0;
+  uint32_t sent = 0;
+  int lastPercent = 0;
+  auto send = [&](const uint8_t* data, size_t n) {
+    if (n > body - sent || !sendBytes(data,n)) return false;
+    sent += n;
+    int percent = body ? int(uint64_t(sent) * 100 / body) : 100;
+    if (percent != lastPercent) {
+      lastPercent = percent;
+      display.drawUploadProgress(percent);
+    }
+    return true;
+  };
+  bool measuring = true;
+  auto compress = [&](uint32_t& crc) {
+    auto sink = [&](const uint8_t* data, size_t n) {
+      if (!measuring) return send(data, n);
+      compressed += n;
+      return true;
+    };
+    return gzipCsv(*encoder, rawSize, read, sink, crc);
+  };
+  if (encoder && rawSize) {
+    if (!compress(originalCrc)) return fail("SD/gzip failed");
+    gz = compressed < rawSize;
+  }
+  measuring = false;
   const String boundary = "----ESP32BOUNDARY";
   for (;;) {
     if (!source.rewind() || file.size() != fileSize) return fail("SD file changed");
@@ -4069,7 +4092,9 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
     String post = "\r\n--" + boundary;
     if (wigle) post += "\r\nContent-Disposition: form-data; name=\"donate\"\r\n\r\non\r\n--" + boundary;
     post += "--\r\n";
-    const uint32_t body = gz ? uint32_t(compressed) : rawSize;
+    sent = 0;
+    lastPercent = 0;
+    body = gz ? uint32_t(compressed) : rawSize;
     const uint64_t length = uint64_t(pre.length()) + body + post.length();
     String header = String("POST ") + endpoint + " HTTP/1.0\r\nHost: " + host +
                     "\r\nConnection: close\r\nUser-Agent: ESP32Uploader/1.0\r\nAccept: application/json\r\n" +
@@ -4094,21 +4119,9 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
                   (unsigned long)rawSize, (unsigned long)body);
     display.drawUploadProgress(0);
     bool ok = sendText(header) && sendText(pre);
-    uint32_t sent = 0;
-    int lastPercent = 0;
-    auto send = [&](const uint8_t* data, size_t n) {
-      if (n > body - sent || !sendBytes(data,n)) return false;
-      sent += n;
-      int percent = body ? int(uint64_t(sent) * 100 / body) : 100;
-      if (percent != lastPercent) {
-        lastPercent = percent;
-        display.drawUploadProgress(percent);
-      }
-      return true;
-    };
     if (ok && gz) {
       uint32_t crc = 0;
-      ok = gzipCsv(*encoder,rawSize,read,send,crc) && crc == originalCrc;
+      ok = compress(crc) && crc == originalCrc;
     } else if (ok) {
       uint8_t block[1024];
       while (ok && sent < body) {
@@ -4119,44 +4132,41 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
     ok = ok && sent == body && sendText(post);
     if (!ok) { client->stop(); return fail("Outcome unknown"); }
 
-    // Request HTTP/1.0 with connection close. Bound both reply memory and time.
-    String response;
-    uint32_t start = millis();
-    while (millis() - start < 15000 && response.length() < 8192) {
-      while (client->available() && response.length() < 8192) {
-        int c = client->read();
-        if (c < 0) break;
-        response += char(c);
-      }
-      if (!client->connected() && !client->available()) break;
-      delay(5);
-    }
-    client->stop();
-    int firstSpace = response.indexOf(' ');
-    int status = response.startsWith("HTTP/") && firstSpace > 0 ? response.substring(firstSpace+1,firstSpace+4).toInt() : 0;
-    int separator = response.indexOf("\r\n\r\n");
-    // Parse the body in place to avoid a second heap allocation for the reply.
-    char* payload = separator >= 0 ? response.begin() + separator + 4 : nullptr;
-    if (gz && (status == 415 || ((status == 400 || status == 422) &&
-          payload && (strstr(payload, "unsupported") || strstr(payload, "Unsupported")) &&
-          (strstr(payload, "format") || strstr(payload, "extension") ||
-           strstr(payload, "media type") || strstr(payload, "file type"))))) {
-      gz = false;
-      continue;
-    }
-    StaticJsonDocument<256> filter, result;
+    display.clearScreen();
+    display.drawCenteredText("Waiting for service", true);
+    UploadReply<WiFiClientSecure> reply(*client);
+    const int status = reply.headers();
+    StaticJsonDocument<256> filter;
+    StaticJsonDocument<512> result;
     filter[wigle ? "success" : "ok"] = true;
     if (wigle) filter["results"]["transids"][0]["transId"] = true;
     else filter["job_id"] = true;
-    if (wigle && status == 400) filter["message"] = true;
-    bool parsed = payload && !deserializeJson(result, payload, DeserializationOption::Filter(filter));
+    char error[256] = {};
+    const bool formatError = status == 400 || status == 422;
+    if (formatError) {
+      reply.prefix = error;
+      reply.prefixRemaining = sizeof(error) - 1;
+      filter["message"] = true;
+    }
+    const bool parsed = (formatError || (status >= 200 && status < 300)) &&
+      !deserializeJson(result, reply, DeserializationOption::Filter(filter)) && reply.finishJson();
+    if (formatError) while (reply.prefixRemaining && reply.read() >= 0) {}
+    const bool unsupported = status == 415 || (formatError &&
+      (strstr(error, "unsupported") || strstr(error, "Unsupported")) &&
+      (strstr(error, "format") || strstr(error, "extension") ||
+       strstr(error, "media type") || strstr(error, "file type")));
+    client->stop();
+    if (gz && unsupported) {
+      gz = false;
+      continue;
+    }
     uploadReceipt = "";
     const bool queued = !wigle && status == 202;
     if (parsed) {
       JsonVariantConst id = wigle ? result["results"]["transids"][0]["transId"].as<JsonVariantConst>()
                                   : result["job_id"].as<JsonVariantConst>();
       if (id.is<const char*>() || id.is<unsigned long>()) {
-        String value = id.as<String>();
+        String value = id.is<const char*>() ? String(id.as<const char*>()) : String(id.as<unsigned long>());
         if (value.length() <= 80 && value.indexOf('\n') < 0 && value.indexOf('\r') < 0)
           uploadReceipt = value;
       }
@@ -4169,12 +4179,8 @@ bool WiFiOps::runCsvUpload(const String& path, bool wigle) {
     else if (status == 401) resultText = "401 credentials";
     else if (status == 403) resultText = "403 forbidden";
     else if (status == 429) {
-      String headers = response.substring(0, separator);
-      headers.toLowerCase();
-      int at = headers.indexOf("\r\nretry-after:");
-      long seconds = at < 0 ? 0 : headers.substring(at + 13).toInt();
-      rateLimitUntil[wigle ? WIGLE_UPLOAD : WDG_UPLOAD] = millis() +
-        1000U * (seconds > 0 ? std::min(seconds, 2147483L) : 60);
+      const uint32_t seconds = reply.retryAfter ? std::min(reply.retryAfter, 2147483UL) : 60;
+      rateLimitUntil[wigle ? WIGLE_UPLOAD : WDG_UPLOAD] = millis() + 1000U * seconds;
       resultText = "429 rate limited";
     }
     else if (status >= 200 && status < 300) resultText = "Outcome unknown";
@@ -4260,11 +4266,8 @@ bool WiFiOps::writeSidecar(const String& path, const char* service, const String
 // Returns true only if both uploads succeed (or were already done).
 bool WiFiOps::uploadFile(String filePath, bool retry, uint8_t upload_type, bool* paused) {
   display.clearScreen();
-  display.drawCenteredText("Uploading " + filePath, true);
-  delay(1000);
-  
-  Logger::log(STD_MSG, "[UPLOAD] uploadFile: " + filePath +
-              (retry ? " (retry)" : ""));
+  display.drawCenteredText(filePath, true);
+  Logger::log(STD_MSG, filePath);
 
   uploadResult[0] = uploadResult[1] = "";
   const bool active = filePath == buffer.getFileName();
@@ -4354,7 +4357,7 @@ bool WiFiOps::uploadFile(String filePath, bool retry, uint8_t upload_type, bool*
 
 // Scan the SD card root for all .log files that are missing at least
 // one service sidecar, and upload them. Used by dock mode (Chunk 6).
-void WiFiOps::uploadAllPending() {
+void WiFiOps::uploadAllPending(uint8_t service, bool menuFilesOnly) {
   File root = sd_obj.supported ? SD.open("/") : File();
   if (!root || !root.isDirectory()) {
     display.drawCenteredText("SD unavailable", true);
@@ -4366,12 +4369,14 @@ void WiFiOps::uploadAllPending() {
   for (File entry = root.openNextFile(); entry; entry = root.openNextFile()) {
     const String name = entry.name();
     if (entry.isDirectory() || !name.endsWith(".log") || name == "debug.log") continue;
+    if (menuFilesOnly && !name.startsWith("wardrive_") && !name.startsWith("wigle-")) continue;
     entry.close();
     const String path = "/" + name;
     // Rolling the selected active log may add a new file to this directory.
     if (path == buffer.getFileName() && path != originalActive) continue;
-    uploadFile(path, false, BOTH_UPLOAD, paused);
+    uploadFile(path, false, service, paused);
     for (unsigned svc = 0; svc < 2; ++svc) {
+      if (service != BOTH_UPLOAD && service != svc) continue;
       if (uploadResult[svc] == "Already uploaded" || uploadResult[svc] == "Empty log") ++skipped[svc];
       else if (uploadResult[svc] == "Queued") ++queued[svc];
       else if (uploadResult[svc] == "Accepted") ++accepted[svc];
@@ -4383,8 +4388,9 @@ void WiFiOps::uploadAllPending() {
   display.clearScreen();
   display.tft->setTextSize(1);
   display.tft->setCursor(0, 0);
-  display.tft->println("Dock upload results");
+  display.tft->println("Upload results");
   for (unsigned svc = 0; svc < 2; ++svc) {
+    if (service != BOTH_UPLOAD && service != svc) continue;
     display.tft->println(svc == WIGLE_UPLOAD ? "WiGLE" : "WDG Wars");
     display.tft->printf("Accepted %u Queued %u\nFailed %u Skipped %u\nPending %u\n", accepted[svc], queued[svc], failed[svc], skipped[svc], pending[svc]);
   }
@@ -4449,12 +4455,12 @@ void WiFiOps::serveConfigPage() {
     const String device_mac = this->getDeviceMacAddress();
 
     String html = "<html><body>";
-    html += "<h2>JCMK C5 Wardriver &mdash; Configuration</h2>";
-    html += "<form action=\"/save\" method=\"POST\">";
+    html += "<h2>JCMK C5 Wardriver &mdash; Configuration</h2>"
+            "<form action=\"/save\" method=\"POST\">";
 
     // ---- Network ----
-    html += "<h3>Network</h3>";
-    html += "<small>Network to connect at boot for web UI access (e.g. home WiFi) - separate from Trigger SSID</small><br><br>";
+    html += "<h3>Network</h3>"
+            "<small>Network to connect at boot for web UI access (e.g. home WiFi) - separate from Trigger SSID</small><br><br>";
     html += "WiFi SSID: <input type=\"text\" name=\"ssid\" value=\"" + cur_ssid + "\"><br>";
     html += "WiFi Password: <input type=\"password\" name=\"password\" placeholder=\"leave blank to keep\"><br>";
 
@@ -4464,28 +4470,28 @@ void WiFiOps::serveConfigPage() {
     html += "API Token: <input type=\"password\" name=\"wigle_token\" placeholder=\"leave blank to keep\"><br>";
 
     // ---- WDG Wars ----
-    html += "<h3>WDG Wars</h3>";
-    html += "API Key: <input type=\"password\" name=\"wdg_key\" placeholder=\"leave blank to keep\">";
+    html += "<h3>WDG Wars</h3>"
+            "API Key: <input type=\"password\" name=\"wdg_key\" placeholder=\"leave blank to keep\">";
     if (!cur_wdg_key.isEmpty()) html += " <em>(key saved)</em>";
     html += "<br>";
 
     // ---- Dock Mode ----
-    html += "<h3>Dock Mode</h3>";
-    html += "<small>The trigger SSID (e.g. K1T or a phone hotspot) causes the wardriver to pause, ";
-    html += "connect, and upload all pending logs to WiGLE and WDG Wars.</small><br><br>";
+    html += "<h3>Dock Mode</h3>"
+            "<small>The trigger SSID (e.g. K1T or a phone hotspot) causes the wardriver to pause, "
+            "connect, and upload all pending logs to WiGLE and WDG Wars.</small><br><br>";
     html += "Trigger SSID: <input type=\"text\" name=\"trigger_ssid\" value=\"" + cur_t_ssid + "\"><br>";
     html += "Trigger Password: <input type=\"password\" name=\"trigger_pass\" placeholder=\"leave blank to keep\"><br>";
 
     // ---- Admin ----
-    html += "<h3>Admin</h3>";
-    html += "<small>Setting a password enables Basic Auth on the web UI. ";
-    html += "Recommended when using dock mode web server on a shared network.</small><br><br>";
-    html += "Admin Password: <input type=\"password\" name=\"admin_pass\" placeholder=\"leave blank to keep current\"><br>";
-    html += "<h4>Admin Access Point</h4>";
-    html += "<small>Used when the saved WiFi network is unavailable. Password must be 8-63 characters.</small><br><br>";
+    html += "<h3>Admin</h3>"
+            "<small>Setting a password enables Basic Auth on the web UI. "
+            "Recommended when using dock mode web server on a shared network.</small><br><br>"
+            "Admin Password: <input type=\"password\" name=\"admin_pass\" placeholder=\"leave blank to keep current\"><br>"
+            "<h4>Admin Access Point</h4>"
+            "<small>Used when the saved WiFi network is unavailable. Password must be 8-63 characters.</small><br><br>";
     html += "AP SSID: <input type=\"text\" name=\"admin_ap_ssid\" maxlength=\"32\" value=\"" + cur_admin_ap_ssid + "\"><br>";
-    html += "AP Password: <input type=\"password\" name=\"admin_ap_pass\" minlength=\"8\" maxlength=\"63\" placeholder=\"leave blank to keep current\"><br>";
-    html += "<br>SD Debug Log: <input type=\"checkbox\" name=\"dbg_en\" value=\"true\"";
+    html += "AP Password: <input type=\"password\" name=\"admin_ap_pass\" minlength=\"8\" maxlength=\"63\" placeholder=\"leave blank to keep current\"><br>"
+            "<br>SD Debug Log: <input type=\"checkbox\" name=\"dbg_en\" value=\"true\"";
     if (cur_dbg_en) html += " checked";
     html += "> <small>Write all log entries to " + String(DEBUG_LOG_FILE) + " on SD card</small><br>";
 
@@ -4500,8 +4506,8 @@ void WiFiOps::serveConfigPage() {
 
     // ---- Geofences ----
     html += "<h3>Geofences (up to " + String(MAX_GEOFENCES) + ")</h3>";
-    html += "<small>Wardriving pauses while inside any geofenced zone. ";
-    html += "If the trigger SSID is visible inside a zone, upload is attempted.</small><br><br>";
+    html += "<small>Wardriving pauses while inside any geofenced zone. "
+            "If the trigger SSID is visible inside a zone, upload is attempted.</small><br><br>";
     for (int i = 0; i < MAX_GEOFENCES; i++) {
       String geoStr = settings.loadSetting<String>("geo_" + String(i));
       float  gLat = 0.0, gLon = 0.0;
@@ -4547,17 +4553,20 @@ void WiFiOps::serveConfigPage() {
     html += "<small>Used in Node mode to prevent communication with any other Core. Leave blank in Solo/Core mode.</small><br><br>";
 
     // ---- Encryption ----
-    html += "<h3>Encryption (ESP-NOW)</h3>";
-    html += "ENOW Key: <input type=\"text\" name=\"enow_key\" placeholder=\"leave blank to keep\"><br>";
-    html += "Use Encryption: <input type=\"checkbox\" name=\"use_encryption\" value=\"true\"";
+    html += "<h3>Encryption (ESP-NOW)</h3>"
+            "ENOW Key: <input type=\"text\" name=\"enow_key\" placeholder=\"leave blank to keep\"><br>"
+            "Use Encryption: <input type=\"checkbox\" name=\"use_encryption\" value=\"true\"";
     if (cur_enc) html += " checked";
     html += "><br><br>";
 
-    html += "<input type=\"submit\" value=\"Save Settings\">";
-    html += "</form>";
+    html += "<input type=\"submit\" value=\"Save Settings\">"
+            "</form>";
 
     // ---- Files on SD Card ----
     html += "<h2>Files on SD Card</h2>";
+    server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+    server.send(200, "text/html", html);
+    html = String();
     File root = SD.open("/");
     if (root && root.isDirectory()) {
       File file = root.openNextFile();
@@ -4569,42 +4578,46 @@ void WiFiOps::serveConfigPage() {
           label.replace("&", "&amp;");
           label.replace("<", "&lt;");
           label.replace(">", "&gt;");
-          if (filename.endsWith(".log") && filename != "debug.log") {
-            // Check sidecar upload status
+          if (filename.endsWith(".wigle") || filename.endsWith(".wdg") ||
+              filename.endsWith(".pending") || filename.endsWith(".tmp")) {
+            file = root.openNextFile();
+            continue;
+          }
+          html = "<a href=\"/download?file=";
+          html += query;
+          html += "\">";
+          html += label;
+          html += "</a> ";
+          html += file.size();
+          html += " B";
+          if (WiFi.status() == WL_CONNECTED && filename.endsWith(".log") && filename != "debug.log") {
             const String path = "/" + filename;
             const bool hasMark = SD.exists(path + ".wigle") || SD.exists(path + ".wdg");
             const String signature = hasMark ? logSignature(file) : String();
-            bool wigleDone = hasMark && readUploadMark(path, "wigle", signature) == UploadMark::Matches;
-            bool wdgDone = hasMark && readUploadMark(path, "wdg", signature) == UploadMark::Matches;
-
-            html += "<a href=\"/download?file=" + query + "\">" + label + "</a> ";
-            html += String(file.size()) + " B";
-
-            if (WiFi.status() == WL_CONNECTED) {
-              // Upload links with per-service status
-              if (!wigleDone)
-                html += " | <a href=\"/upload?file=" + query + "&svc=wigle\">Upload WiGLE</a>";
-              else
-                html += " | <em>WiGLE&check;</em>";
-
-              if (!wdgDone)
-                html += " | <a href=\"/upload?file=" + query + "&svc=wdg\">Upload WDG</a>";
-              else
-                html += " | <em>WDG&check;</em>";
-
-              if (!wigleDone || !wdgDone)
-                html += " | <a href=\"/upload?file=" + query + "&svc=both\">Upload Both</a>";
-              if (hasMark || SD.exists(path + ".wigle.pending") || SD.exists(path + ".wdg.pending")) {
-                html += " | <a href=\"/upload?file=" + query + "&svc=wigle&retry=1\">Resend WiGLE</a>";
-                html += " | <a href=\"/upload?file=" + query + "&svc=wdg&retry=1\">Resend WDG</a>";
-              }
+            const bool wigleDone = hasMark && readUploadMark(path, "wigle", signature) == UploadMark::Matches;
+            const bool wdgDone = hasMark && readUploadMark(path, "wdg", signature) == UploadMark::Matches;
+            auto link = [&](const char* service, const char* caption) {
+              html += " | <a href=\"/upload?file=";
+              html += query;
+              html += "&amp;svc=";
+              html += service;
+              html += "\">";
+              html += caption;
+              html += "</a>";
+            };
+            if (wigleDone) html += " | <em>WiGLE&check;</em>";
+            else link("wigle", "Upload WiGLE");
+            if (wdgDone) html += " | <em>WDG&check;</em>";
+            else link("wdg", "Upload WDG");
+            if (!wigleDone || !wdgDone) link("both", "Upload Both");
+            if (hasMark || SD.exists(path + ".wigle.pending") || SD.exists(path + ".wdg.pending")) {
+              link("wigle&amp;retry=1", "Resend WiGLE");
+              link("wdg&amp;retry=1", "Resend WDG");
             }
-            html += "<br>";
-          } else if (!filename.endsWith(".wigle") && !filename.endsWith(".wdg")) {
-            // Show non-log, non-sidecar files for download only
-            html += "<a href=\"/download?file=" + query + "\">" + label + "</a> ";
-            html += String(file.size()) + " B<br>";
           }
+          html += "<br>";
+          server.sendContent(html);
+          html = "";
         }
         file = root.openNextFile();
       }
@@ -4614,7 +4627,8 @@ void WiFiOps::serveConfigPage() {
 
     html += "<br><a href='/log'>&#128196; View Live Log</a>";
     html += "</body></html>";
-    server.send(200, "text/html", html);
+    server.sendContent(html);
+    server.sendContent("");
   });
 
   // ---- POST /save : save all settings ----
