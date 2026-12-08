@@ -156,7 +156,6 @@ class WiFiOps
     String wigle_user = "";
     String wigle_token = "";
 
-    bool connected_as_client = false;
 
     uint8_t current_scan_mode;
     uint32_t init_time;
