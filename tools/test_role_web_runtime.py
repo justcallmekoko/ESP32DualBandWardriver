@@ -32,6 +32,12 @@ int main(){
  {Server s;s.input="";assert(validate(s,RoleRequestState::Idle)==0&&s.status==200);}
 }
 '''
+filename_query = s[s.index("static String filenameQuery("):s.index("void WiFiOps::serveConfigPage()")]
+code = code.replace("int main(){", filename_query + """
+int main(){
+ assert(filenameQuery("wigle-120000+0000_0.log")=="wigle-120000%2B0000_0.log");
+ assert(filenameQuery("a &%#.log")=="a%20%26%25%23.log");
+""")
 a.out.mkdir(parents=True,exist_ok=True);cpp=a.out/'role_web.cpp';exe=a.out/'role_web.exe';cpp.write_text(code)
 subprocess.run([a.compiler,*a.compiler_arg,'-std=c++17','-Wall','-Wextra','-Werror',str(cpp),'-o',str(exe)],check=True);subprocess.run([str(exe.resolve())],check=True)
 print('PASS web mode validation; pending/bad modes rejected before writes; response and dock exit precede transition')

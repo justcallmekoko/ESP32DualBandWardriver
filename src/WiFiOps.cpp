@@ -4428,6 +4428,23 @@ bool WiFiOps::checkAuth() {
   return false;
 }
 
+// Keep the original UTF-8 bytes intact through the web server's form decoder.
+static String filenameQuery(const char* filename) {
+  static const char hex[] = "0123456789ABCDEF";
+  String encoded;
+  for (const unsigned char* p = reinterpret_cast<const unsigned char*>(filename); *p; ++p) {
+    const unsigned char c = *p;
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+        c == '-' || c == '_' || c == '.' || c == '~') encoded += char(c);
+    else {
+      encoded += '%';
+      encoded += hex[c >> 4];
+      encoded += hex[c & 15];
+    }
+  }
+  return encoded;
+}
+
 void WiFiOps::serveConfigPage() {
 
   // ---- GET / : main config page ----
@@ -4564,6 +4581,11 @@ void WiFiOps::serveConfigPage() {
       while (file) {
         if (!file.isDirectory()) {
           String filename = file.name();
+          const String query = filenameQuery(filename.c_str());
+          String label = filename;
+          label.replace("&", "&amp;");
+          label.replace("<", "&lt;");
+          label.replace(">", "&gt;");
           if (filename.endsWith(".log") && filename != "debug.log") {
             // Check sidecar upload status
             const String path = "/" + filename;
@@ -4572,32 +4594,32 @@ void WiFiOps::serveConfigPage() {
             bool wigleDone = hasMark && readUploadMark(path, "wigle", signature) == UploadMark::Matches;
             bool wdgDone = hasMark && readUploadMark(path, "wdg", signature) == UploadMark::Matches;
 
-            html += "<a href=\"/download?file=" + filename + "\">" + filename + "</a> ";
+            html += "<a href=\"/download?file=" + query + "\">" + label + "</a> ";
             html += String(file.size()) + " B";
 
-            if (this->connected_as_client) {
+            if (WiFi.status() == WL_CONNECTED) {
               // Upload links with per-service status
               if (!wigleDone)
-                html += " | <a href=\"/upload?file=" + filename + "&svc=wigle\">Upload WiGLE</a>";
+                html += " | <a href=\"/upload?file=" + query + "&svc=wigle\">Upload WiGLE</a>";
               else
                 html += " | <em>WiGLE&check;</em>";
 
               if (!wdgDone)
-                html += " | <a href=\"/upload?file=" + filename + "&svc=wdg\">Upload WDG</a>";
+                html += " | <a href=\"/upload?file=" + query + "&svc=wdg\">Upload WDG</a>";
               else
                 html += " | <em>WDG&check;</em>";
 
               if (!wigleDone || !wdgDone)
-                html += " | <a href=\"/upload?file=" + filename + "&svc=both\">Upload Both</a>";
+                html += " | <a href=\"/upload?file=" + query + "&svc=both\">Upload Both</a>";
               if (hasMark || SD.exists(path + ".wigle.pending") || SD.exists(path + ".wdg.pending")) {
-                html += " | <a href=\"/upload?file=" + filename + "&svc=wigle&retry=1\">Resend WiGLE</a>";
-                html += " | <a href=\"/upload?file=" + filename + "&svc=wdg&retry=1\">Resend WDG</a>";
+                html += " | <a href=\"/upload?file=" + query + "&svc=wigle&retry=1\">Resend WiGLE</a>";
+                html += " | <a href=\"/upload?file=" + query + "&svc=wdg&retry=1\">Resend WDG</a>";
               }
             }
             html += "<br>";
           } else if (!filename.endsWith(".wigle") && !filename.endsWith(".wdg")) {
             // Show non-log, non-sidecar files for download only
-            html += "<a href=\"/download?file=" + filename + "\">" + filename + "</a> ";
+            html += "<a href=\"/download?file=" + query + "\">" + label + "</a> ";
             html += String(file.size()) + " B<br>";
           }
         }
@@ -4856,7 +4878,6 @@ void WiFiOps::serveConfigPage() {
       dock_connect_attempts = dock_depart_count = 0;
       dock_ip = "";
       dock_depart_time = millis();
-      connected_as_client = false;
     }
   });
 
@@ -5007,7 +5028,6 @@ void WiFiOps::runStartupAdmin() {
   if (adminSelectPressed) return;
   const bool connected = tryConnectToWiFi();
   if (adminSelectPressed) return;
-  connected_as_client = connected;
   if (!connected) {
     const uint32_t start = millis();
     while (!adminSelectPressed && millis() - start < 1000) delay(10);
@@ -5099,7 +5119,6 @@ bool WiFiOps::begin(bool skip_admin) {
     display.adminExitHint = false;
     display.clearScreen();
 #endif
-    this->connected_as_client = false;
 
     WiFi.mode(WIFI_OFF); // Preserve stored SDK credentials on admin exit.
   }
