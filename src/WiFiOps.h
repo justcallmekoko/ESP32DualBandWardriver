@@ -133,6 +133,7 @@ class WiFiOps
     void serviceRoleRequest();
     String uploadResult[2];
     String uploadReceipt;
+    uint32_t rateLimitUntil[2]{};
     bool sendCsvUpload(const String& path, bool wigle);
     bool runCsvUpload(const String& path, bool wigle);
 
@@ -291,7 +292,7 @@ class WiFiOps
     bool tryConnectToWiFi(unsigned long timeoutMs = STATION_CONNECT_TIMEOUT);
     bool beginManualUpload();
     void endManualUpload();
-    //bool backendUpload(String filePath, uint8_t upload_type = WIGLE_UPLOAD);
+    //bool backendUpload(String filePath, uint8_t upload_type = WIGLE_UPLOAD, bool* paused = nullptr);
     bool wigleUpload(String filePath);
 
 
@@ -304,7 +305,7 @@ class WiFiOps
     bool writeSidecar(const String& path, const char* service, const String& signature);
     bool uploadFile(String filePath,
                     bool retry = false,
-                    uint8_t upload_type = WIGLE_UPLOAD);       // upload to both services (sidecar-aware)
+                    uint8_t upload_type = WIGLE_UPLOAD, bool* paused = nullptr);       // upload to both services (sidecar-aware)
     void uploadAllPending();                   // scan SD and upload all files missing sidecars
     void setCurrentScanMode(uint8_t scan_mode);
     uint8_t getCurrentScanMode();
