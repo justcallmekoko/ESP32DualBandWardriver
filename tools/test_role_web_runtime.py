@@ -10,7 +10,7 @@ assert web.index('Invalid device mode.')<web.index('settings.saveSetting')
 assert 'run_mode =' not in web and 'saveSetting<bool>("m"' not in s
 assert web.index('server.send(modeQueued ? 202 : 200')<web.index('this->shutdownAccessPoint();')<web.index('dock_state = DOCK_STATE_NONE;')
 monitor=s[s.index('void WiFiOps::handleDockMonitoring('):s.index('void WiFiOps::departDock(')]
-assert monitor.index('if (dock_state != DOCK_STATE_MONITORING) return;')<monitor.index('this->scanForTriggerSSID();')
+assert monitor.index('if (dock_state != DOCK_STATE_MONITORING) return;')<monitor.index('pollDockScan(currentTime, DOCK_SCAN_INTERVAL)')
 code=r'''#include <cassert>
 #include <string>
 enum {SOLO_MODE=1,CORE_MODE=3,NODE_MODE=2};

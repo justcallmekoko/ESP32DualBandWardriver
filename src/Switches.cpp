@@ -1,4 +1,5 @@
 #include "Switches.h"
+#include <freertos/queue.h>
 
 Switches::Switches() {
 	this->pin = 0;
@@ -58,7 +59,45 @@ bool Switches::getButtonState() {
 		return false;
 }
 
+// One producer (the button timer) and one consumer (the UI). Keep the order
+// of taps on different buttons even if the main loop stalls on SD I/O.
+static QueueHandle_t presses;
+
+void Switches::setCapture(bool enabled) {
+  static StaticQueue_t control;
+  static uint8_t storage[32];
+  presses = enabled ? xQueueCreateStatic(sizeof(storage), sizeof(uint8_t), storage, &control) : nullptr;
+}
+
+bool Switches::hasPendingPress() {
+  return presses && uxQueueMessagesWaiting(presses);
+}
+
+void Switches::discardPresses() {
+  if (presses) xQueueReset(presses);
+}
+
+void Switches::primeSample() {
+  stableSample = previousSample = getButtonState();
+}
+
+void Switches::sample() {
+  const bool down = getButtonState();
+  if (down == previousSample && down != stableSample) {
+    stableSample = down;
+    if (down && presses) {
+      const uint8_t key = pin;
+      xQueueSend(presses, &key, 0);
+    }
+  }
+  previousSample = down;
+}
+
 bool Switches::justPressed() {
+  if (presses) {
+    uint8_t key;
+    return xQueuePeek(presses, &key, 0) && key == pin && xQueueReceive(presses, &key, 0);
+  }
 	bool btn_state = this->getButtonState();
 	
 	// Button was JUST pressed

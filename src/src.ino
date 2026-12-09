@@ -6,6 +6,7 @@
 #include "Buffer.h"
 #include "settings.h"
 #include "display.h"
+#include <freertos/timers.h>
 #include "GpsInterface.h"
 #include "SDInterface.h"
 #include "Switches.h"
@@ -56,6 +57,12 @@ SDInterface sd_obj = SDInterface(&sharedSPI, SD_CS);
 Switches u_btn = Switches(U_BTN, 1000, U_PULL);
 Switches d_btn = Switches(D_BTN, 1000, D_PULL);
 Switches c_btn = Switches(C_BTN, 1000, C_PULL);
+
+static void sampleWardriveButtons(TimerHandle_t) {
+  u_btn.sample();
+  d_btn.sample();
+  c_btn.sample();
+}
 
 void setup() {
   Serial.begin(115200);
@@ -126,6 +133,18 @@ void setup() {
   // serial `wardrive` or `mode core` bypass reaches WiFiOps::begin().
   // Init wifi and bluetooth
   const bool wifiPrepared = wifi_ops.begin(c_btn.justPressed());
+
+  // Capture taps even when the foreground loop is busy with radio or SD I/O.
+  static StaticTimer_t buttonTimerStorage;
+  TimerHandle_t buttonTimer = xTimerCreateStatic("buttons", pdMS_TO_TICKS(10), pdTRUE,
+                                                 nullptr, sampleWardriveButtons, &buttonTimerStorage);
+  u_btn.primeSample();
+  d_btn.primeSample();
+  c_btn.primeSample();
+  if (buttonTimer) {
+    Switches::setCapture(true);
+    if (xTimerStart(buttonTimer, portMAX_DELAY) != pdPASS) Switches::setCapture(false);
+  }
 
   // Init GPS only after admin mode has exited.
   BleFixTrial::begin(wifi_ops.run_mode == CORE_MODE && sd_obj.supported);
