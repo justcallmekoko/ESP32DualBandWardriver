@@ -2,7 +2,6 @@
 #define Switches_h
 
 #include <Arduino.h>
-#include "utils.h"
 
 class Switches {
 	private:
@@ -18,6 +17,8 @@ class Switches {
 		
 		bool pressed;
 		
+		bool previousSample = false;
+		bool stableSample = false;
 		bool getButtonState();
 		
 	public:
@@ -28,6 +29,11 @@ class Switches {
 		int getPin();
 		bool getPullup();
 		
+		void primeSample();
+		void sample();
+		static void setCapture(bool enabled);
+		static void discardPresses();
+		static bool hasPendingPress();
 		bool justPressed();
 		bool justReleased();
 		bool isHeld();

@@ -220,10 +220,11 @@ class WiFiOps
     uint32_t dock_fail_time        = 0;
     uint32_t dock_last_scan_time   = 0;
     int      dock_depart_count     = 0;
-    uint32_t geo_passive_scan_time = 0; // for geofence-paused trigger scans
-    uint32_t standby_scan_time     = 0; // for periodic K1T scan in standby (no GPS)
-
-    bool scanForTriggerSSID();    // synchronous passive scan for trigger SSID
+    uint32_t dock_connect_started = 0;
+    bool dock_scan_pending = false;
+    bool dockSearchAllowed(uint32_t now) const { return !dock_depart_time || now - dock_depart_time >= 60000; }
+    int pollDockScan(uint32_t now, uint32_t interval);
+    void pollDockConnection();
     void runDockMode(uint32_t currentTime);
     void handleDockConnecting();
     void handleDockUploading();
@@ -254,6 +255,7 @@ class WiFiOps
     uint32_t last_web_client_activity;
     uint32_t last_timer;
     bool use_encryption = false;
+    void skipDockWait(uint32_t now);
     bool isDocked() { return dock_state != DOCK_STATE_NONE; }
     uint8_t getNodeCount() { return getActiveNodeCount(); }
     bool getNodeStatus(uint8_t active_index, NodeStatus& status);

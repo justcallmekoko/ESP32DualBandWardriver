@@ -229,6 +229,7 @@
 #define DOCK_STATE_CONNECTING 1  // attempting WiFi connect to trigger SSID
 #define DOCK_STATE_UPLOADING  2  // uploading all pending log files
 #define DOCK_STATE_MONITORING 3  // watching for trigger SSID departure
+#define DOCK_STATE_WAITING    5  // waiting for the STA connection
 #define DOCK_STATE_FAILED     4  // connect failed, showing message before resume
 
 #endif

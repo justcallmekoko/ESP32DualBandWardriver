@@ -2749,6 +2749,7 @@ bool WiFiOps::startESPNow() {
 }
 
 bool WiFiOps::stopCollectionTransport() {
+  dock_scan_pending = false;
   coreTxNeedsRecovery = false; // Explicit dock/role teardown cancels pending recovery.
   // Deinitialization removes driver peers/callbacks before Wi-Fi is stopped.
   // Retain the application receive/ACK queues for processing after resume.
@@ -3116,25 +3117,43 @@ int WiFiOps::runWardrive(uint32_t currentTime) {
     if (this->checkGeofences()) {
       // Chunk 6: while geofence-paused, periodically scan for trigger SSID
       // so K1T can still trigger a dock+upload even when wardriving is paused.
-      if (millis() - this->geo_passive_scan_time >= DOCK_SCAN_INTERVAL) {
-        this->geo_passive_scan_time = millis();
-        //Logger::log(STD_MSG, "Calling scanForTriggerSSID from runWardrive");
-        if (this->scanForTriggerSSID()) {
-          Logger::log(STD_MSG, "[DOCK] Trigger SSID found during geofence pause");
-          this->dock_state            = DOCK_STATE_CONNECTING;
-          this->dock_connect_attempts = 0;
-        }
+      if (pollDockScan(currentTime, DOCK_SCAN_INTERVAL) == 1) {
+        Logger::log(STD_MSG, "[DOCK] Trigger SSID found during geofence pause");
+        dock_state = DOCK_STATE_CONNECTING;
+        dock_connect_attempts = 0;
       }
       return -1; // inside a geofence — pause wardriving
     }
   }
   // ---- end geofence check ----
 
+  // A GPS or geofence change can return us to collection mid-discovery.
+  // Never interpret the all-channel dock results as a collection channel.
+  if (dock_scan_pending) {
+    if (WiFi.scanComplete() == WIFI_SCAN_RUNNING) return scan_status;
+    WiFi.scanDelete();
+    dock_scan_pending = false;
+  }
+
   if ((this->run_mode == SOLO_MODE) || (this->run_mode == NODE_MODE)) {
 
     // Check GPS status
     if (((gps.getGpsModuleStatus()) && (gps.getFixStatus()) && (sd_obj.supported)) || 
         (this->run_mode == NODE_MODE)) {
+
+      if (run_mode == SOLO_MODE && pBLEScan && pBLEScan->isScanning()) {
+#ifdef C5_BENCH_MODE
+        if (Bench::consumeBleRoleTrigger()) {
+          const bool queued = requestRole(CORE_MODE, false);
+          Serial.printf("BENCH BLE role active=1 queued=%u status=%s\n",
+            queued, roleRequestStatus());
+          serviceRoleRequest();
+          Serial.printf("BENCH BLE role result=%s mode=%d scanning=%u\n",
+            roleRequestStatus(), run_mode, pBLEScan && pBLEScan->isScanning());
+        }
+#endif
+        return scan_status;
+      }
 
       scan_status = WiFi.scanComplete();
 #ifdef C5_BENCH_MODE
@@ -3158,7 +3177,7 @@ int WiFiOps::runWardrive(uint32_t currentTime) {
           this->startNextNodeAssignedScan();
         else
           this->startNextSoloChannelScan();
-        delay(100);
+        if (run_mode == NODE_MODE) delay(100);
         if (WiFi.scanComplete() == WIFI_SCAN_FAILED)
           Logger::log(WARN_MSG, "WiFi scan failed to start!");
       }
@@ -3167,7 +3186,7 @@ int WiFiOps::runWardrive(uint32_t currentTime) {
         // Do this BEFORE processWardrive so we can abort gracefully
         // if we need to switch to dock mode.
         String trigSSID = settings.loadSetting<String>(TRIGGER_SSID_NAME);
-        if (!trigSSID.isEmpty()) {
+        if (!trigSSID.isEmpty() && dockSearchAllowed(currentTime)) {
           for (int j = 0; j < scan_status; j++) {
             if (WiFi.SSID(j) == trigSSID) {
               Logger::log(STD_MSG, "[DOCK] Trigger SSID detected in scan: " + trigSSID);
@@ -3213,21 +3232,11 @@ int WiFiOps::runWardrive(uint32_t currentTime) {
             solo_last_ble_scan_ms = millis();
         }
 
-        while(pBLEScan && pBLEScan->isScanning()) {
-#ifdef C5_BENCH_MODE
-          if (run_mode == SOLO_MODE && Bench::consumeBleRoleTrigger()) {
-            const bool queued = requestRole(CORE_MODE, false);
-            Serial.printf("BENCH BLE role active=1 queued=%u status=%s\n",
-              queued, roleRequestStatus());
-            serviceRoleRequest();
-            Serial.printf("BENCH BLE role result=%s mode=%d scanning=%u\n",
-              roleRequestStatus(), run_mode, pBLEScan && pBLEScan->isScanning());
-            // Do not start another Solo scan after transitioning to Core.
-            // A pending request is retried by main() on its normal schedule.
-            return scan_status;
-          }
-#endif
-          if (run_mode == NODE_MODE) { drainClusterReceives(); serviceNodeControl(); serviceNodeDelivery(); }
+        if (run_mode == SOLO_MODE && solo_ble_due) return scan_status;
+        while (run_mode == NODE_MODE && pBLEScan && pBLEScan->isScanning()) {
+          drainClusterReceives();
+          serviceNodeControl();
+          serviceNodeDelivery();
           delay(1);
         }
 
@@ -3455,8 +3464,6 @@ bool WiFiOps::isSSIDExcluded(const String& ssid,
 }
 
 uint16_t WiFiOps::processWardrive(uint16_t networks) {
-  String display_string;
-  bool do_save;
   uint16_t new_unique_networks = 0;
 
   // ---- Chunk 4: load exclusion list once per scan cycle ----
@@ -3476,11 +3483,7 @@ uint16_t WiFiOps::processWardrive(uint16_t networks) {
       if (this->run_mode == SOLO_MODE)
         digitalWrite(LED_PIN, HIGH);
       #endif
-      display_string = "";
-      do_save = false;
       uint8_t *this_bssid_raw = WiFi.BSSID(i);
-      char this_bssid[18] = {0};
-      sprintf(this_bssid, "%02X:%02X:%02X:%02X:%02X:%02X", this_bssid_raw[0], this_bssid_raw[1], this_bssid_raw[2], this_bssid_raw[3], this_bssid_raw[4], this_bssid_raw[5]);
 
       if (this->run_mode == NODE_MODE) Bench::add(Bench::NodeWifiDiscovered);
       if (this->run_mode == NODE_MODE ? this->seenNodeObservation(this_bssid_raw, false) : this->seen_mac(this_bssid_raw)) {
@@ -3514,33 +3517,7 @@ uint16_t WiFiOps::processWardrive(uint16_t networks) {
         else
           this->setCurrent2g4Count(this->getCurrent2g4Count() + 1);
 
-        if (ssid != "") {
-          display_string.concat(ssid);
-        }
-        else {
-          display_string.concat(this_bssid);
-        }
-
-        if (gps.getFixStatus()) {
-          do_save = true;
-          display_string.concat(" | Lt: " + gps.getLat());
-          display_string.concat(" | Ln: " + gps.getLon());
-        }
-        else {
-          display_string.concat(" | GPS: No Fix");
-        }
-
-        int temp_len = display_string.length();
-
-        #ifdef HAS_SCREEN
-          for (int i = 0; i < 40 - temp_len; i++)
-          {
-            display_string.concat(" ");
-          }
-          
-          //display_obj.display_buffer->add(display_string);
-        #endif
-
+        const bool do_save = gps.getFixStatus();
         const uint16_t channel = WiFi.channel(i);
         String wardrive_line = WiFi.BSSIDstr(i) + "," + wigleCsvField(ssid) + "," + this->security_int_to_string(WiFi.encryptionType(i)) + "," + gps.getDatetime() + "," + (String)channel + "," + (String)wigleFrequencyMHz(channel) + "," + (String)WiFi.RSSI(i) + "," + gps.getLat() + "," + gps.getLon() + "," + gps.getAltitudeCsv() + "," + gps.getAccuracy() + ",,0,WIFI";
         Logger::log(GUD_MSG, (String)this->mac_history_cursor + " | " + wardrive_line);
@@ -5167,28 +5144,35 @@ bool WiFiOps::begin(bool skip_admin) {
 // Chunk 6: Dock mode state machine
 // ============================================================
 
-// Synchronous passive scan for the configured trigger SSID.
-// Safe to call while in promiscuous mode (cancels ongoing async scan first).
-// Returns true if the trigger SSID is visible.
-bool WiFiOps::scanForTriggerSSID() {
-  String trigSSID = settings.loadSetting<String>(TRIGGER_SSID_NAME);
-  if (trigSSID.isEmpty()) return false;
+// -1 means no completed observation, 0 means absent, 1 means present.
+int WiFiOps::pollDockScan(uint32_t now, uint32_t interval) {
+  if (!dock_scan_pending) {
+    if (now - dock_last_scan_time < interval || !dockSearchAllowed(now)) return -1;
+    dock_last_scan_time = now;
+    if (settings.loadSetting<String>(TRIGGER_SSID_NAME).isEmpty()) return 0;
+    if (WiFi.scanComplete() == WIFI_SCAN_RUNNING) return -1;
+    dock_scan_pending = WiFi.scanNetworks(true, true, false, 100) == WIFI_SCAN_RUNNING;
+    return dock_scan_pending ? -1 : 0;
+  }
 
-  // Don't interrupt a running async scan — skip this cycle
-  if (WiFi.scanComplete() == WIFI_SCAN_RUNNING) return false;
-  WiFi.scanDelete();
-
-  //Logger::log(STD_MSG, "Scanning for trigger networks...");
-  uint32_t start_time = millis();
-  int n = WiFi.scanNetworks(false, true, false, 100); // synchronous, include hidden
-  //Logger::log(STD_MSG, "Scan completed in " + String(millis() - start_time) + "ms");
-
+  const int count = WiFi.scanComplete();
+  if (count == WIFI_SCAN_RUNNING) return -1;
+  dock_scan_pending = false;
+  const String trigger = settings.loadSetting<String>(TRIGGER_SSID_NAME);
   bool found = false;
-  for (int i = 0; i < n; i++) {
-    if (WiFi.SSID(i) == trigSSID) { found = true; break; }
+  if (!trigger.isEmpty()) {
+    for (int i = 0; i < count && !found; ++i) found = WiFi.SSID(i) == trigger;
   }
   WiFi.scanDelete();
-  return found;
+  return int(found);
+}
+
+void WiFiOps::skipDockWait(uint32_t now) {
+  if (dock_state == DOCK_STATE_CONNECTING || dock_state == DOCK_STATE_WAITING ||
+      dock_state == DOCK_STATE_FAILED) {
+    dock_state = DOCK_STATE_FAILED;
+    dock_fail_time = now - DOCK_FAIL_DISPLAY_MS;
+  }
 }
 
 // Dispatcher — called from main() when dock_state != DOCK_STATE_NONE.
@@ -5196,6 +5180,9 @@ void WiFiOps::runDockMode(uint32_t currentTime) {
   switch (this->dock_state) {
     case DOCK_STATE_CONNECTING:
       this->handleDockConnecting();
+      break;
+    case DOCK_STATE_WAITING:
+      pollDockConnection();
       break;
     case DOCK_STATE_UPLOADING:
       this->handleDockUploading();
@@ -5219,6 +5206,8 @@ void WiFiOps::runDockMode(uint32_t currentTime) {
         }
         this->dock_state            = DOCK_STATE_NONE;
         this->dock_connect_attempts = 0;
+        dock_depart_time = millis();
+        g_force_display_redraw = true;
         display.clearScreen();
       }
       break;
@@ -5228,15 +5217,15 @@ void WiFiOps::runDockMode(uint32_t currentTime) {
   }
 }
 
-// One blocking connection attempt to the trigger SSID.
+// Start one connection attempt. Later loop passes check its deadline.
 // Retries up to DOCK_CONNECT_ATTEMPTS times across successive main() cycles.
 void WiFiOps::handleDockConnecting() {
   String trigSSID = settings.loadSetting<String>(TRIGGER_SSID_NAME);
   String trigPass = settings.loadSetting<String>(TRIGGER_PASS_NAME);
 
-  Logger::log(STD_MSG, "[DOCK] Connect attempt " +
-              String(this->dock_connect_attempts + 1) + "/" +
-              String(DOCK_CONNECT_ATTEMPTS) + " to: " + trigSSID);
+  char attempt[24];
+  snprintf(attempt, sizeof(attempt), "Attempt %d/%d", dock_connect_attempts + 1, DOCK_CONNECT_ATTEMPTS);
+  Logger::log(STD_MSG, "[DOCK] " + String(attempt) + " to: " + trigSSID);
 
   display.clearScreen();
   display.tft->setCursor(0, 0);
@@ -5247,21 +5236,10 @@ void WiFiOps::handleDockConnecting() {
   display.tft->println("Connecting");
   display.tft->println(trigSSID);
   display.tft->setTextSize(1);
-  display.tft->println("Attempt " +
-  String(this->dock_connect_attempts + 1) + "/3");
+  display.tft->println(attempt);
+  display.tft->println("Press button to skip");
 
-  // Switch WiFi from scan/promiscuous to STA client
-  if (!this->stopCollectionTransport()) {
-    this->dock_state = DOCK_STATE_FAILED;
-    this->dock_fail_time = millis();
-    return;
-  }
-  if (!this->deinitBLE()) {
-    this->dock_state = DOCK_STATE_FAILED;
-    this->dock_fail_time = millis();
-    return;
-  }
-  if (!WiFi.mode(WIFI_OFF)) {
+  if (!stopCollectionTransport() || !deinitBLE() || !WiFi.mode(WIFI_OFF)) {
     this->dock_state = DOCK_STATE_FAILED;
     this->dock_fail_time = millis();
     return;
@@ -5271,13 +5249,15 @@ void WiFiOps::handleDockConnecting() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(trigSSID.c_str(), trigPass.c_str());
 
-  unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED &&
-         millis() - start < DOCK_CONNECT_TIMEOUT) {
-    delay(500);
-  }
+  dock_connect_started = millis();
+  dock_state = DOCK_STATE_WAITING;
+}
 
-  if (WiFi.status() == WL_CONNECTED) {
+void WiFiOps::pollDockConnection() {
+  const bool connected = WiFi.status() == WL_CONNECTED;
+  if (!connected && millis() - dock_connect_started < DOCK_CONNECT_TIMEOUT) return;
+  const String trigSSID = settings.loadSetting<String>(TRIGGER_SSID_NAME);
+  if (connected) {
     this->dock_ip = WiFi.localIP().toString();
     Logger::log(GUD_MSG, "[DOCK] Connected! IP: " + this->dock_ip);
 
@@ -5314,8 +5294,7 @@ void WiFiOps::handleDockConnecting() {
                 String(this->dock_connect_attempts) + " failed");
 
     if (this->dock_connect_attempts >= DOCK_CONNECT_ATTEMPTS) {
-      Logger::log(WARN_MSG, "[DOCK] All attempts exhausted — resuming wardrive in " +
-                  String(DOCK_FAIL_DISPLAY_MS / 1000) + "s");
+      Logger::log(WARN_MSG, "[DOCK] All connection attempts failed");
 
       display.clearScreen();
       display.tft->setCursor(0, 0);
@@ -5324,12 +5303,13 @@ void WiFiOps::handleDockConnecting() {
       display.tft->setTextColor(ST77XX_WHITE, ST77XX_BLACK);
       display.tft->println(trigSSID);
       display.tft->println("Resuming in");
-      display.tft->println(String(DOCK_FAIL_DISPLAY_MS / 1000) + "s");
+      display.tft->printf("%ds, or press a button", DOCK_FAIL_DISPLAY_MS / 1000);
 
       this->dock_state    = DOCK_STATE_FAILED;
       this->dock_fail_time = millis();
+    } else {
+      dock_state = DOCK_STATE_CONNECTING;
     }
-    // else: stay in DOCK_STATE_CONNECTING — next main() cycle retries
   }
 }
 
@@ -5362,14 +5342,8 @@ void WiFiOps::handleDockMonitoring(uint32_t currentTime) {
   // Keep battery main running so chargeRate sampling fires
   battery.main(currentTime);
 
-  if (currentTime - this->dock_last_scan_time < DOCK_SCAN_INTERVAL)
-    return; // not time yet
-
-  this->dock_last_scan_time = currentTime;
-  Logger::log(STD_MSG, "[DOCK] Passive scan — checking for trigger SSID");
-
-  bool found = this->scanForTriggerSSID();
-
+  const int found = pollDockScan(currentTime, DOCK_SCAN_INTERVAL);
+  if (found < 0) return;
   if (found) {
     Logger::log(STD_MSG, "[DOCK] Trigger SSID still visible — staying docked");
     this->dock_depart_count = 0;
@@ -5496,14 +5470,10 @@ void WiFiOps::main(uint32_t currentTime, bool in_sd_files) {
   // After startup admin, either log-owning role can dock while waiting for GPS.
   if (this->current_scan_mode == WIFI_STANDBY && !in_sd_files &&
       (this->run_mode == SOLO_MODE || this->run_mode == CORE_MODE) &&
-      currentTime - this->standby_scan_time >= STANDBY_SCAN_INTERVAL &&
-      (!this->dock_depart_time || currentTime - this->dock_depart_time >= 60000)) {
-    this->standby_scan_time = currentTime;
-    if (this->scanForTriggerSSID()) {
-      Logger::log(STD_MSG, "[DOCK] Trigger SSID found in standby");
-      this->dock_state = DOCK_STATE_CONNECTING;
-      this->dock_connect_attempts = 0;
-    }
+      pollDockScan(currentTime, STANDBY_SCAN_INTERVAL) == 1) {
+    Logger::log(STD_MSG, "[DOCK] Trigger SSID found in standby");
+    dock_state = DOCK_STATE_CONNECTING;
+    dock_connect_attempts = 0;
   }
 #endif
 

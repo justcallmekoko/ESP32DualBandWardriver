@@ -69,7 +69,6 @@ class UI {
 
     uint32_t init_time;
     uint32_t lastUpdateTime         = 0;
-    uint32_t last_mode_change_ms    = 0; // debounce rapid button pushes
     uint8_t  last_stat_display_mode = 255; // forces clear on first draw
 
     // Incognito countdown state

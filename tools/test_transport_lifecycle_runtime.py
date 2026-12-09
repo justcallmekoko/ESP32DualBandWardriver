@@ -16,7 +16,7 @@ int esp_now_deinit(){++deinitCalls;assert(espNowInitialized && "SDK teardown cal
 uint32_t millis(){return 0;}
 struct Logger{static void log(int,const char*){}};
 struct Tx {unsigned stopped=0,rejected=0,completed=0;void reject(uint32_t){++rejected;}void complete(bool,uint32_t){++completed;}void transportStopped(uint32_t){++stopped;}} coreTx;
-struct WiFiOps {bool stopCollectionTransport();};
+struct WiFiOps {bool dock_scan_pending=false;bool stopCollectionTransport();};
 void reset(){espNowInitialized=collectionTransportReady=coreTxNeedsRecovery=coreTxTemporary=false;coreTxAwaiting=false;coreTxCompletion=0;nodeTxPending=0;deinitCalls=0;deinitResult=ESP_OK;coreTx={};}
 '''
 tests=r'''

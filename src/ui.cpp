@@ -292,13 +292,14 @@ void UI::printBatteryLevel(int8_t batteryLevel) {
 // Resets incognito state, restores backlight, forces redraw
 // ============================================================
 void UI::setDisplayMode(uint8_t new_mode) {
+  // A tap on the previous screen must never select a file or confirm deletion.
+  if (new_mode == SD_FILES || stat_display_mode == SD_FILES) Switches::discardPresses();
   if (this->incognito_counting) {
     this->incognito_counting = false;
     display.ctrlBacklight(true);
   }
   this->stat_display_mode      = new_mode;
   this->last_stat_display_mode = 255;
-  this->last_mode_change_ms    = millis();
   this->lastUpdateTime         = 0;
   if (new_mode == CHANNEL_POPULARITY) {
     this->popularity_page = 0;
@@ -586,33 +587,24 @@ void UI::updateStats(uint32_t currentTime, uint32_t wifiCount, uint32_t count2g4
     display.tft->println("Status: SCANNING ");
 
   if (sd_obj.supported)
-    display.tft->println("File: " + buffer.getFileName() + "   ");
+    display.tft->printf("File: %s   \n", buffer.getFileName().c_str());
   if (wifi_ops.run_mode == CORE_MODE)
-    display.tft->println("Nodes: " + String(wifi_ops.getNodeCount()) + "   ");
+    display.tft->printf("Nodes: %u   \n", unsigned(wifi_ops.getNodeCount()));
 
-  display.tft->println();
-
-  display.tft->print("2.4GHz: ");
-  display.tft->print(String(count2g4) + "   ");
-  display.tft->print(" | ");
-  display.tft->print("5GHz: ");
-  display.tft->println(String(count5g) + "   ");
-
-  display.tft->print("BLE: ");
-  display.tft->print(String(bleCount) + "   ");
-  display.tft->print(" | GPS Sats: ");
-  display.tft->println(gpsSats > 0 ? String(gpsSats) + " " : "No Fix");
-
+  display.tft->printf("\n2.4GHz: %lu    | 5GHz: %lu   \nBLE: %lu    | GPS Sats: ",
+                      (unsigned long)count2g4, (unsigned long)count5g, (unsigned long)bleCount);
+  if (gpsSats > 0) display.tft->printf("%d \n", gpsSats);
+  else display.tft->println("No Fix");
   display.tft->println();
 
   display.tft->setTextColor(ST77XX_GREEN, ST77XX_BLACK);
   display.tft->print("Total Nets: ");
   display.tft->setTextColor(ST77XX_WHITE, ST77XX_BLACK);
-  display.tft->println(String(wifi_ops.getTotalNetCount()) + "   ");
+  display.tft->println(wifi_ops.getTotalNetCount());
   display.tft->setTextColor(CYAN, ST77XX_BLACK);
   display.tft->print("Total BLE: ");
   display.tft->setTextColor(ST77XX_WHITE, ST77XX_BLACK);
-  display.tft->println(String(wifi_ops.getTotalBLECount()) + "   ");
+  display.tft->println(wifi_ops.getTotalBLECount());
 }
 
 #ifdef C5_BENCH_MODE
@@ -856,7 +848,10 @@ void UI::handleMenuNavigation() {
 
   if (c_btn.justPressed()) {
     MenuNode node = current_menu->list->get(current_menu->selected);
-    if (node.callable) node.callable();
+    if (node.callable) {
+      node.callable();
+      Switches::discardPresses();
+    }
     drawCurrentMenu();
   }
 }
@@ -876,8 +871,13 @@ void UI::main(uint32_t currentTime) {
 #endif
 
   // The dock owns the screen until departure.
-  if (wifi_ops.isDocked())
+  if (wifi_ops.isDocked()) {
+    if (u_btn.justPressed() || d_btn.justPressed() || c_btn.justPressed()) {
+      wifi_ops.skipDockWait(millis());
+      Switches::discardPresses();
+    }
     return;
+  }
 
   extern bool g_force_display_redraw;
   bool redraw = g_force_display_redraw;
@@ -903,7 +903,7 @@ void UI::main(uint32_t currentTime) {
         (!strcmp(roleStatus, "failed") ? "Mode failed" : "Mode pending"), true);
     }
     if (roleNoticeActive) {
-      if (uint32_t(currentTime - roleNoticeAt) < 2000) return;
+      if (uint32_t(currentTime - roleNoticeAt) < 2000 && !Switches::hasPendingPress()) return;
       roleNoticeActive = false;
       redraw = true;
     }
@@ -944,15 +944,15 @@ void UI::main(uint32_t currentTime) {
           display.tft->print(buf);
         }
       } else {
-        if (this->incognito_counting) {
+        if (this->incognito_last_sec != 0) {
+          this->incognito_last_sec = 0;
           display.ctrlBacklight(false);
           display.tft->fillScreen(ST77XX_BLACK);
         }
       }
 
       // Any button press exits incognito — debounced
-      if ((u_btn.justPressed() || d_btn.justPressed()) &&
-          (currentTime - this->last_mode_change_ms >= 300)) {
+      if (u_btn.justPressed() || d_btn.justPressed() || c_btn.justPressed()) {
         this->setDisplayMode(STATS_NEW);
         display.tft->fillScreen(ST77XX_BLACK);
       }
@@ -966,6 +966,15 @@ void UI::main(uint32_t currentTime) {
     }
 
     this->doHardRefresh();
+
+    const bool forward = u_btn.justPressed();
+    if (forward || d_btn.justPressed()) {
+      const uint8_t next = nextDisplayMode(stat_display_mode, forward);
+      setDisplayMode(next);
+      if (next == SD_FILES) drawCurrentMenu();
+      if (next == SD_FILES || next == INCOGNITO) return;
+      redraw = true;
+    }
 
     // ---- Screen 1: new large-format stats ----
     if (this->stat_display_mode == STATS_NEW) {
@@ -995,49 +1004,6 @@ void UI::main(uint32_t currentTime) {
     else if (this->stat_display_mode == CHANNEL_POPULARITY) {
       this->drawChannelPopularity(currentTime, redraw);
     }
-
-    // ---- Button handling — debounced at 300ms ----
-    bool mode_change_ok = (currentTime - this->last_mode_change_ms >= 300);
-
-    if (u_btn.justPressed() && mode_change_ok) {
-      uint8_t next = this->nextDisplayMode(this->stat_display_mode, true);
-      this->setDisplayMode(next);
-      if (next == SD_FILES)
-        this->drawCurrentMenu();
-      else if (next == STATS_NEW)
-        this->drawStatsNew(currentTime,
-          wifi_ops.getCurrent2g4Count(), wifi_ops.getCurrent5gCount(),
-          wifi_ops.getCurrentBLECount(), gps.getNumSats(),
-          battery.getBatteryLevel(), true);
-      else if (next == FULL_STATS)
-        this->updateStats(currentTime,
-          wifi_ops.getCurrentNetCount(), wifi_ops.getCurrent2g4Count(),
-          wifi_ops.getCurrent5gCount(), wifi_ops.getCurrentBLECount(),
-          gps.getNumSats(), battery.getBatteryLevel(), true);
-      else if (next == CHANNEL_POPULARITY)
-        this->drawChannelPopularity(currentTime, true);
-    }
-
-    #ifndef SINGLE_NAV_BUTTON
-    if (d_btn.justPressed() && mode_change_ok) {
-      uint8_t next = this->nextDisplayMode(this->stat_display_mode, false);
-      this->setDisplayMode(next);
-      if (next == SD_FILES)
-        this->drawCurrentMenu();
-      else if (next == STATS_NEW)
-        this->drawStatsNew(currentTime,
-          wifi_ops.getCurrent2g4Count(), wifi_ops.getCurrent5gCount(),
-          wifi_ops.getCurrentBLECount(), gps.getNumSats(),
-          battery.getBatteryLevel(), true);
-      else if (next == FULL_STATS)
-        this->updateStats(currentTime,
-          wifi_ops.getCurrentNetCount(), wifi_ops.getCurrent2g4Count(),
-          wifi_ops.getCurrent5gCount(), wifi_ops.getCurrentBLECount(),
-          gps.getNumSats(), battery.getBatteryLevel(), true);
-      else if (next == CHANNEL_POPULARITY)
-        this->drawChannelPopularity(currentTime, true);
-    }
-    #endif
 
     #ifndef SINGLE_NAV_BUTTON
     if (c_btn.justPressed())
