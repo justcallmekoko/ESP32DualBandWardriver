@@ -67,9 +67,6 @@ static void sampleWardriveButtons(TimerHandle_t) {
 void setup() {
   Serial.begin(115200);
 
-  while (!Serial)
-    delay(10);
-
 #if defined(C5_WARDRIVER) && !defined(C5_BENCH_MODE)
   Serial.println("C5 Wardriver normal application");
 #endif
