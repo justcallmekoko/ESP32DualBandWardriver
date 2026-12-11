@@ -4511,12 +4511,26 @@ void WiFiOps::serveConfigPage() {
         gRadValue = String(gRadMilesStr);
       }
 
-      html += "<strong>Zone " + String(i + 1) + "</strong><br>";
-      html += "&nbsp;&nbsp;Label: <input type=\"text\" name=\"geo_" + String(i) + "_label\" value=\"" + gLabel + "\"> ";
-      html += "Radius (mi, min 0.10, max 1.00): <input type=\"number\" name=\"geo_" + String(i) + "_rad\" value=\"" + gRadValue + "\" min=\"0.10\" max=\"1.00\" step=\"0.05\" style=\"width:70px\"><br>";
-
-      html += "&nbsp;&nbsp;Lat: <input type=\"text\" name=\"geo_" + String(i) + "_lat\" value=\"" + gLatValue + "\" style=\"width:110px\"> ";
-      html += "Lon: <input type=\"text\" name=\"geo_" + String(i) + "_lon\" value=\"" + gLonValue + "\" style=\"width:110px\"><br><br>";
+      html += "<strong>Zone ";
+      html += i + 1;
+      html += "</strong><br>";
+      auto input = [&](const char* label, const char* type, const char* key,
+                       const String& value, const char* tail) {
+        html += label;
+        html += ": <input type=\"";
+        html += type;
+        html += "\" name=\"geo_";
+        html += i;
+        html += key;
+        html += "\" value=\"";
+        html += value;
+        html += tail;
+      };
+      input("&nbsp;&nbsp;Label", "text", "_label", gLabel, "\"> ");
+      input("Radius (mi, min 0.10, max 1.00)", "number", "_rad", gRadValue,
+            "\" min=\"0.10\" max=\"1.00\" step=\"0.05\" style=\"width:70px\"><br>");
+      input("&nbsp;&nbsp;Lat", "text", "_lat", gLatValue, "\" style=\"width:110px\"> ");
+      input("Lon", "text", "_lon", gLonValue, "\" style=\"width:110px\"><br><br>");
     }
 
     // ---- Device Mode ----
