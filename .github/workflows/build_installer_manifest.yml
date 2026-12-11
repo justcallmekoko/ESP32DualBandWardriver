@@ -163,6 +163,8 @@ jobs:
             --release-date "$(date -u +%Y%m%d)" \
             --source-commit "$SOURCE_COMMIT" \
             --output-dir release-assets
+          python3 tools/validate_release_bundle.py release-assets \
+            --version "$VERSION" --source-commit "$SOURCE_COMMIT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: c5-installer-release-bundle

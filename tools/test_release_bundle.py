@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import struct
 import tempfile
 import unittest
 from copy import deepcopy
@@ -15,7 +16,7 @@ TARGETS = ("jcmk-c5-wardriver", "lilygo-t-dongle-c5")
 
 
 class ReleaseBundleTests(unittest.TestCase):
-    def make_bundle(self, root: Path) -> tuple[Path, dict]:
+    def make_bundle(self, root: Path, app_size=64, slot_sizes=(64, 64)) -> tuple[Path, dict]:
         bundle = root / "bundle"
         bundle.mkdir()
         targets = []
@@ -24,6 +25,14 @@ class ReleaseBundleTests(unittest.TestCase):
             for slot, offset in enumerate((0x2000, 0x8000, 0xE000, 0x10000)):
                 name = f"target-{index}-segment-{slot}.bin"
                 data = f"{target_id}-{slot}".encode()
+                if slot == 1:
+                    data = b"".join(
+                        struct.pack("<HBBII16sI", 0x50AA, 0, 0x10 + n, start, size,
+                                    f"app{n}".encode(), 0)
+                        for n, (start, size) in enumerate(zip((0x10000, 0x20000), slot_sizes))
+                    ) + b"\xff" * 32
+                elif slot == 3:
+                    data = bytes(app_size)
                 (bundle / name).write_bytes(data)
                 segments.append(
                     {
@@ -51,6 +60,13 @@ class ReleaseBundleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             bundle, _ = self.make_bundle(Path(temp))
             self.assertEqual(validate_bundle(bundle, VERSION, SOURCE), (2, 8))
+
+    def test_rejects_image_one_byte_over_either_app_slot(self):
+        for sizes, slot in (((64, 80), "app0"), ((80, 64), "app1")):
+            with self.subTest(slot=slot), tempfile.TemporaryDirectory() as temp:
+                bundle, _ = self.make_bundle(Path(temp), app_size=65, slot_sizes=sizes)
+                with self.assertRaisesRegex(BundleError, f"exceeds {slot} partition"):
+                    validate_bundle(bundle, VERSION, SOURCE)
 
     def test_rejects_update_segment_not_in_factory_set(self):
         with tempfile.TemporaryDirectory() as temp:

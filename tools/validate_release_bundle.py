@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import struct
 from pathlib import Path
 
 
@@ -24,6 +25,32 @@ def _validate_asset(bundle: Path, segment: dict) -> str:
     if hashlib.sha256(data).hexdigest() != segment.get("sha256"):
         raise BundleError(f"SHA-256 mismatch for {name}")
     return name
+
+
+def _check_app_fit(bundle: Path, target_id: str, factory: list[dict], application: dict) -> None:
+    tables = [segment for segment in factory if segment["role"] == "partition-table"]
+    if len(tables) != 1:
+        raise BundleError(f"{target_id} needs one partition table")
+
+    # ESP-IDF partition entries are 32 bytes. The MD5 record or erased tail ends the list.
+    entry = struct.Struct("<HBBII16sI")
+    data = (bundle / tables[0]["fileName"]).read_bytes()
+    found = False
+    for pos in range(0, len(data) - entry.size + 1, entry.size):
+        magic, kind, subtype, offset, capacity, label, _ = entry.unpack_from(data, pos)
+        if magic in (0xEBEB, 0xFFFF):
+            break
+        if magic != 0x50AA:
+            raise BundleError(f"{target_id} has an invalid partition table")
+        if kind != 0 or (offset != application["offset"] and not 0x10 <= subtype <= 0x1F):
+            continue
+        if application["size"] > capacity:
+            name = label.split(b"\0", 1)[0].decode("ascii", errors="replace")
+            raise BundleError(f"{target_id} application ({application['size']} bytes) exceeds "
+                              f"{name} partition ({capacity} bytes)")
+        found |= offset == application["offset"]
+    if not found:
+        raise BundleError(f"{target_id} application offset does not match an app partition")
 
 
 def validate_bundle(bundle: Path, version: str, source_commit: str) -> tuple[int, int]:
@@ -55,7 +82,7 @@ def validate_bundle(bundle: Path, version: str, source_commit: str) -> tuple[int
             raise BundleError(f"{target.get('id')} update image does not match its factory application segment")
         for segment in factory:
             referenced.add(_validate_asset(bundle, segment))
-        _validate_asset(bundle, update[0])
+        _check_app_fit(bundle, target["id"], factory, applications[0])
 
     actual = {path.name for path in bundle.glob("*.bin")}
     if actual != referenced:
