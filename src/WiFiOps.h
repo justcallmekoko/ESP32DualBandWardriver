@@ -221,6 +221,8 @@ class WiFiOps
     uint32_t dock_last_scan_time   = 0;
     int      dock_depart_count     = 0;
     uint32_t dock_connect_started = 0;
+    uint8_t dock_misses_needed = 0;
+    bool watch_dock_return = false;
     bool dock_scan_pending = false;
     bool dockSearchAllowed(uint32_t now) const { return !dock_depart_time || now - dock_depart_time >= 60000; }
     int pollDockScan(uint32_t now, uint32_t interval);
@@ -255,7 +257,7 @@ class WiFiOps
     uint32_t last_web_client_activity;
     uint32_t last_timer;
     bool use_encryption = false;
-    void skipDockWait(uint32_t now);
+    void skipDockWait(uint32_t now, bool select);
     bool isDocked() { return dock_state != DOCK_STATE_NONE; }
     uint8_t getNodeCount() { return getActiveNodeCount(); }
     bool getNodeStatus(uint8_t active_index, NodeStatus& status);

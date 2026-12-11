@@ -872,8 +872,13 @@ void UI::main(uint32_t currentTime) {
 
   // The dock owns the screen until departure.
   if (wifi_ops.isDocked()) {
-    if (u_btn.justPressed() || d_btn.justPressed() || c_btn.justPressed()) {
-      wifi_ops.skipDockWait(millis());
+#ifdef SINGLE_NAV_BUTTON
+    const bool select = u_btn.justPressed();
+#else
+    const bool select = c_btn.justPressed();
+#endif
+    if (select || u_btn.justPressed() || d_btn.justPressed()) {
+      wifi_ops.skipDockWait(millis(), select);
       Switches::discardPresses();
     }
     return;

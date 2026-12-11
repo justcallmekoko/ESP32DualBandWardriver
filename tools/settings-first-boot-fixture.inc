@@ -29,6 +29,7 @@ struct File {
     data->append(reinterpret_cast<const char*>(bytes), n);
     return n;
   }
+  size_t print(const String& s) { return write(reinterpret_cast<const uint8_t*>(s.data()), s.size()); }
   size_t write(uint8_t b) { return write(&b, 1); }
   int read() { return pos < size() ? uint8_t((*data)[pos++]) : -1; }
   size_t readBytes(char* out, size_t n) {
@@ -84,6 +85,7 @@ struct Filesystem {
 namespace fs { using FS = Filesystem; }
 struct Settings {
   String json_settings_string;
+  template<class T> T saveSetting(String,String);
   bool begin();
   bool loadFile(Filesystem&, const char*);
   bool loadWithBackup(Filesystem&, const char*);
@@ -109,6 +111,22 @@ int main() {
   assert(s.begin() && formats == 1 && writes == 1 && files.size() == 1);
   const auto original = files.at(WIFI_CONFIG);
   assert(original == s.json_settings_string && original.find("t_ssid") != String::npos);
+  {
+    Settings probe;
+    for (const char* old : {"true", "false", "\"D0:00:00:00:00:01\""}) {
+      probe.json_settings_string = String(R"({"Settings":[{"name":"core_mac","type":"bool","value":)") + old + R"(},{"name":"m","type":"Int","value":3}]})";
+      assert(probe.saveSetting<bool>(CORE_MAC_NAME, String("")));
+      DynamicJsonDocument doc(4096);
+      assert(!deserializeJson(doc, files.at(WIFI_CONFIG)));
+      assert(doc["Settings"][0]["value"].is<const char*>() && doc["Settings"][0]["value"]=="");
+      assert(doc["Settings"][0]["type"]=="String" && doc["Settings"][1]["value"]==3);
+    }
+    probe.json_settings_string=R"({"Settings":[]})";
+    assert(probe.saveSetting<bool>(CORE_MAC_NAME, String("D0:00:00:00:00:01")));
+    DynamicJsonDocument doc(4096);
+    assert(!deserializeJson(doc, files.at(WIFI_CONFIG)) && doc["Settings"][0]["value"]=="D0:00:00:00:00:01");
+    files[WIFI_CONFIG]=original; writes=1;
+  }
   Settings rebooted;
   assert(rebooted.begin() && rebooted.json_settings_string == original && writes == 1 && formats == 1);
   for (size_t location : {size_t(0), flash.size()/2, flash.size()-1}) {
