@@ -54,7 +54,7 @@ struct {
  bool rename(const String& from,const String& to){if(!allowRename)return false;files[to]=files.at(from);files.erase(from);return true;}
 } SD;
 struct {String active;String getFileName(){return active;} bool flushPending(){return true;}} buffer;
-struct TFT {void setTextSize(int){} void setCursor(int,int){} void setTextColor(int,int){} void println(const String&){} template<class... A> void printf(const char*, A...){} } tft;
+struct TFT {void setTextSize(int){} void setCursor(int,int){} void setTextColor(int,int){} void print(const String&){} void println(const String&){} template<class... A> void printf(const char*, A...){} } tft;
 struct {TFT* tft; void clearScreen(){} void drawCenteredText(const String&, bool){} } display{&tft};
 struct Logger{static void log(int,const String&){}};
 void delay(int){}
