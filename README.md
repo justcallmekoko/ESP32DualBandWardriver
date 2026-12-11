@@ -200,6 +200,8 @@ After startup admin ends, Solo and Core check for the dock network while in stan
 2. With a mounted SD card, it automatically uploads pending logs to WiGLE and WDG Wars using the saved credentials. The logs already contain the locations recorded during collection, so the device can sync indoors without a GPS fix.
 3. Each service's upload marker prevents repeat submissions after a successful upload. Once the upload pass ends, the device monitors for departure and resumes wardriving when it leaves the dock network.
 
+On the dock results screen, press **Select** to resume wardriving immediately. On the LilyGo T-Dongle C5, press its single button. The saved dock network stays configured. After two completed full-band scans miss that network, the device can dock again the next time it sees it.
+
 Configure the trigger SSID and password in the web UI under **Dock Mode**. The trigger SSID is separate from the boot WiFi network.
 
 ### Geofence Zones

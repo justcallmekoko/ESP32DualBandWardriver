@@ -23,6 +23,8 @@ def main():
     start = source.index('#ifndef C5_BENCH_MODE\nbool Settings::writeFactoryDefaults(')
     production += source[start:source.index('bool Settings::appendDefaultSetting(')]
     production = production.replace('String(i)', 'std::to_string(i)')
+    start = source.index("template<>\nbool Settings::saveSetting<bool>(String key, String value)")
+    production += source[start:source.index("bool Settings::toggleSetting(", start)]
     headers = (ROOT / 'src/configs.h').read_text(encoding='utf-8') + (ROOT / 'src/settings.h').read_text(encoding='utf-8')
     keys = set(re.findall(r'\b[A-Z][A-Z_0-9]+\b', production))
     definitions = [line for line in headers.splitlines() if line.startswith('#define ') and line.split()[1] in keys]

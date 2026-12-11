@@ -3127,12 +3127,14 @@ int WiFiOps::runWardrive(uint32_t currentTime) {
   }
   // ---- end geofence check ----
 
-  // A GPS or geofence change can return us to collection mid-discovery.
-  // Never interpret the all-channel dock results as a collection channel.
-  if (dock_scan_pending) {
-    if (WiFi.scanComplete() == WIFI_SCAN_RUNNING) return scan_status;
-    WiFi.scanDelete();
-    dock_scan_pending = false;
+  // Drain a full-band presence check before consuming single-channel collection results.
+  if (dock_scan_pending || (watch_dock_return && run_mode == CORE_MODE)) {
+    if (pollDockScan(currentTime, DOCK_SCAN_INTERVAL) == 1) {
+      dock_state = DOCK_STATE_CONNECTING;
+      dock_connect_attempts = 0;
+      return scan_status;
+    }
+    if (dock_scan_pending) return scan_status;
   }
 
   if ((this->run_mode == SOLO_MODE) || (this->run_mode == NODE_MODE)) {
@@ -3186,7 +3188,7 @@ int WiFiOps::runWardrive(uint32_t currentTime) {
         // Do this BEFORE processWardrive so we can abort gracefully
         // if we need to switch to dock mode.
         String trigSSID = settings.loadSetting<String>(TRIGGER_SSID_NAME);
-        if (!trigSSID.isEmpty() && dockSearchAllowed(currentTime)) {
+        if (!dock_misses_needed && !trigSSID.isEmpty() && dockSearchAllowed(currentTime)) {
           for (int j = 0; j < scan_status; j++) {
             if (WiFi.SSID(j) == trigSSID) {
               Logger::log(STD_MSG, "[DOCK] Trigger SSID detected in scan: " + trigSSID);
@@ -3219,6 +3221,12 @@ int WiFiOps::runWardrive(uint32_t currentTime) {
 
         // Delete the scan data
         WiFi.scanDelete();
+
+        // Only a completed all-channel scan can establish that the dock is absent.
+        if (dock_misses_needed) {
+          pollDockScan(currentTime, DOCK_SCAN_INTERVAL);
+          if (dock_scan_pending) return scan_status;
+        }
 
         // Scan BLE here
         const bool solo_ble_due =
@@ -4368,8 +4376,8 @@ void WiFiOps::uploadAllPending(uint8_t service, bool menuFilesOnly) {
   display.tft->println("Upload results");
   for (unsigned svc = 0; svc < 2; ++svc) {
     if (service != BOTH_UPLOAD && service != svc) continue;
-    display.tft->println(svc == WIGLE_UPLOAD ? "WiGLE" : "WDG Wars");
-    display.tft->printf("Accepted %u Queued %u\nFailed %u Skipped %u\nPending %u\n", accepted[svc], queued[svc], failed[svc], skipped[svc], pending[svc]);
+    display.tft->print(svc == WIGLE_UPLOAD ? "WiGLE " : "WDG Wars ");
+    display.tft->printf("Accepted %u\nQueued %u Failed %u\nSkipped %u Pending %u\n", accepted[svc], queued[svc], failed[svc], skipped[svc], pending[svc]);
   }
   display.tft->println(dock_ip);
 }
@@ -4414,8 +4422,7 @@ static String filenameQuery(const char* filename) {
 void WiFiOps::serveConfigPage() {
 
   // ---- GET / : main config page ----
-  bool cur_dbg_en = settings.loadSetting<bool>(DEBUG_LOG_NAME);
-  server.on("/", HTTP_GET, [this, cur_dbg_en]() {
+  server.on("/", HTTP_GET, [this]() {
     if (!this->checkAuth()) return;
     this->last_web_client_activity = millis();
 
@@ -4427,7 +4434,8 @@ void WiFiOps::serveConfigPage() {
     String cur_admin_ap_ssid = settings.loadSetting<String>(ADMIN_AP_SSID_NAME);
     String cur_core_mac = settings.loadSetting<String>(CORE_MAC_NAME);
     bool   cur_dbg_en      = settings.loadSetting<bool>(DEBUG_LOG_NAME);
-    int    cur_mode        = settings.loadSetting<int>("m");
+    const int cur_mode = run_mode;
+    if (cur_core_mac == "true" || cur_core_mac == "false") cur_core_mac = "";
     bool   cur_enc         = settings.loadSetting<bool>("e");
     const String device_mac = this->getDeviceMacAddress();
 
@@ -4535,9 +4543,17 @@ void WiFiOps::serveConfigPage() {
 
     // ---- Device Mode ----
     html += "<h3>Device Mode</h3>";
-    html += "<input type=\"radio\" name=\"device_mode\" value=\"solo\"" + String(cur_mode == SOLO_MODE ? " checked" : "") + "> Solo<br>";
-    html += "<input type=\"radio\" name=\"device_mode\" value=\"core\"" + String(cur_mode == CORE_MODE ? " checked" : "") + "> Core<br>";
-    html += "<input type=\"radio\" name=\"device_mode\" value=\"node\"" + String(cur_mode == NODE_MODE ? " checked" : "") + "> Node<br><br>";
+    auto roleOption = [&](int role, const char* value, const char* label) {
+      html += "<input type=\"radio\" name=\"device_mode\" value=\"";
+      html += value;
+      html += cur_mode == role ? "\" checked> " : "\"> ";
+      html += label;
+      html += "<br>";
+    };
+    roleOption(SOLO_MODE, "solo", "Solo");
+    roleOption(CORE_MODE, "core", "Core");
+    roleOption(NODE_MODE, "node", "Node");
+    html += "<br>";
     html += "<strong>This Device / Core MAC:</strong> <code>" + device_mac + "</code><br>";
     html += "<small>Enter this address on each Node that should bind to this device.</small><br><br>";
     html += "Bound Core MAC: <input type=\"text\" name=\"core_mac\" value=\"" + cur_core_mac + "\" placeholder=\"AA:BB:CC:DD:EE:FF\" pattern=\"[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}\"><br>";
@@ -4814,15 +4830,16 @@ void WiFiOps::serveConfigPage() {
     if (server.hasArg("core_mac")) {
       String candidate = server.arg("core_mac");
       candidate.trim();
-      if (candidate.isEmpty()) {
-        settings.saveSetting<bool>(CORE_MAC_NAME, "");
-      }
-      else {
+      if (!candidate.isEmpty()) {
         uint8_t parsed_core[6];
         char normalized_core[18];
         parseCoreMac(candidate.c_str(), parsed_core);
         formatCoreMac(parsed_core, normalized_core);
-        settings.saveSetting<bool>(CORE_MAC_NAME, String(normalized_core));
+        candidate = normalized_core;
+      }
+      if (!settings.saveSetting<bool>(CORE_MAC_NAME, candidate)) {
+        server.send(500, "text/plain", "Could not save Core MAC.");
+        return;
       }
       anyChange = true;
     }
@@ -5085,6 +5102,8 @@ bool WiFiOps::begin(bool skip_admin) {
 #endif
   this->current_scan_mode = WIFI_STANDBY;
 
+  watch_dock_return = SPIFFS.exists("/dock.skip");
+  dock_misses_needed = watch_dock_return ? DOCK_DEPART_SCANS : 0;
   this->run_mode = settings.loadSetting<int>("m");
   corePopularity.reset(scan_channels, NUM_SCAN_CHANNELS);
 
@@ -5166,27 +5185,54 @@ int WiFiOps::pollDockScan(uint32_t now, uint32_t interval) {
     if (settings.loadSetting<String>(TRIGGER_SSID_NAME).isEmpty()) return 0;
     if (WiFi.scanComplete() == WIFI_SCAN_RUNNING) return -1;
     dock_scan_pending = WiFi.scanNetworks(true, true, false, 100) == WIFI_SCAN_RUNNING;
-    return dock_scan_pending ? -1 : 0;
+    return -1;
   }
 
   const int count = WiFi.scanComplete();
   if (count == WIFI_SCAN_RUNNING) return -1;
   dock_scan_pending = false;
+  if (count < 0) return -1;
   const String trigger = settings.loadSetting<String>(TRIGGER_SSID_NAME);
   bool found = false;
   if (!trigger.isEmpty()) {
     for (int i = 0; i < count && !found; ++i) found = WiFi.SSID(i) == trigger;
   }
   WiFi.scanDelete();
+  if (dock_misses_needed) {
+    if (found) dock_misses_needed = DOCK_DEPART_SCANS;
+    else if (--dock_misses_needed == 0 && SPIFFS.exists("/dock.skip") && !SPIFFS.remove("/dock.skip"))
+      dock_misses_needed = 1;
+    return 0;
+  }
   return int(found);
 }
 
-void WiFiOps::skipDockWait(uint32_t now) {
-  if (dock_state == DOCK_STATE_CONNECTING || dock_state == DOCK_STATE_WAITING ||
-      dock_state == DOCK_STATE_FAILED) {
+void WiFiOps::skipDockWait(uint32_t now, bool select) {
+  if (dock_state == DOCK_STATE_MONITORING && !select) return;
+  if (dock_state != DOCK_STATE_MONITORING && dock_state != DOCK_STATE_CONNECTING &&
+      dock_state != DOCK_STATE_WAITING && dock_state != DOCK_STATE_FAILED) return;
+
+  // Keep the trigger configuration intact, including across power cycles.
+  if (!SPIFFS.open("/dock.skip", FILE_WRITE))
+    Logger::log(WARN_MSG, "Dock skip active until reboot");
+  dock_misses_needed = DOCK_DEPART_SCANS;
+  watch_dock_return = true;
+  if (dock_state == DOCK_STATE_MONITORING) departDock();
+  else {
     dock_state = DOCK_STATE_FAILED;
     dock_fail_time = now - DOCK_FAIL_DISPLAY_MS;
   }
+}
+
+static void showDockResumeHint() {
+  display.tft->setTextSize(1);
+  display.tft->setCursor(0, TFT_HEIGHT - 2 * SMALL_CHAR_HEIGHT);
+#ifdef SINGLE_NAV_BUTTON
+  display.tft->println("Press button to resume");
+#else
+  display.tft->println("Press Select to resume");
+#endif
+  display.tft->print("wardriving");
 }
 
 // Dispatcher — called from main() when dock_state != DOCK_STATE_NONE.
@@ -5236,6 +5282,7 @@ void WiFiOps::runDockMode(uint32_t currentTime) {
 void WiFiOps::handleDockConnecting() {
   String trigSSID = settings.loadSetting<String>(TRIGGER_SSID_NAME);
   String trigPass = settings.loadSetting<String>(TRIGGER_PASS_NAME);
+  watch_dock_return = false;
 
   char attempt[24];
   snprintf(attempt, sizeof(attempt), "Attempt %d/%d", dock_connect_attempts + 1, DOCK_CONNECT_ATTEMPTS);
@@ -5296,6 +5343,7 @@ void WiFiOps::pollDockConnection() {
       this->dock_state = DOCK_STATE_UPLOADING;
     } else {
       display.tft->println("No SD - web UI only");
+      showDockResumeHint();
       this->dock_last_scan_time = millis();
       this->dock_depart_count = 0;
       this->dock_state = DOCK_STATE_MONITORING;
@@ -5340,6 +5388,7 @@ void WiFiOps::handleDockUploading() {
   display.tft->println(this->dock_ip);
 
   this->uploadAllPending();
+  showDockResumeHint();
 
   this->dock_last_scan_time = millis();
   this->dock_depart_count   = 0;

@@ -38,6 +38,28 @@ int main(){
  assert(filenameQuery("wigle-120000+0000_0.log")=="wigle-120000%2B0000_0.log");
  assert(filenameQuery("a &%#.log")=="a%20%26%25%23.log");
 """)
+# Exercise the access point and dock's shared form with each running role.
+render = s[s.index("    auto roleOption ="):s.index('    html += "<strong>This Device')]
+binding = s[s.index('    if (cur_core_mac =='):s.index("    bool   cur_enc")]
+assert "const int cur_mode = run_mode;" in s
+assert 'settings.saveSetting<bool>(CORE_MAC_NAME, candidate)' in web
+assert 'saveSetting<bool>(CORE_MAC_NAME, "")' not in web
+form = """
+void checkForm(int cur_mode, String cur_core_mac, const char* expectedMac, const char* expectedRole) {
+ String html;
+""" + binding + render + """
+ assert(cur_core_mac==expectedMac);
+ const auto checked=html.find(" checked");
+ assert(checked!=String::npos && html.find(" checked",checked+1)==String::npos);
+ assert(html.find(std::string("value=\\"")+expectedRole+"\\" checked>")!=String::npos);
+}
+"""
+code = code.replace("int main(){", form + """
+int main(){
+ checkForm(CORE_MODE,"true","","core");
+ checkForm(NODE_MODE,"D0:00:00:00:00:01","D0:00:00:00:00:01","node");
+ checkForm(SOLO_MODE,"false","","solo");
+""")
 a.out.mkdir(parents=True,exist_ok=True);cpp=a.out/'role_web.cpp';exe=a.out/'role_web.exe';cpp.write_text(code)
 subprocess.run([a.compiler,*a.compiler_arg,'-std=c++17','-Wall','-Wextra','-Werror',str(cpp),'-o',str(exe)],check=True);subprocess.run([str(exe.resolve())],check=True)
 print('PASS web mode validation; pending/bad modes rejected before writes; response and dock exit precede transition')

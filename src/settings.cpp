@@ -444,47 +444,36 @@ bool Settings::saveSetting<bool>(String key, String value) {
 #endif
   DynamicJsonDocument json(SETTINGS_JSON_SIZE); // ArduinoJson v6
 
-  if (deserializeJson(json, this->json_settings_string)) {
-    Logger::log(WARN_MSG, "Could not parse json to save");
-  }
-
-  String settings_string;
-
-  bool found = false;
-
-  for (int i = 0; i < json["Settings"].size(); i++) {
-    if (json["Settings"][i]["name"].as<String>() == key) {
-      json["Settings"][i]["value"] = value;
-
-      File settingsFile = SPIFFS.open(WIFI_CONFIG, FILE_WRITE);
-
-      if (!settingsFile) {
-        Logger::log(WARN_MSG, "Failed to create settings file");
-        return false;
-      }
-
-      if (serializeJson(json, settingsFile) == 0) {
-        Logger::log(WARN_MSG, "Failed to write to file");
-      }
-      if (serializeJson(json, settings_string) == 0) {
-        Logger::log(WARN_MSG, "Failed to write to string");
-      }
-    
-      // Close the file
-      settingsFile.close();
-    
-      this->json_settings_string = settings_string;
-          
-      return true;
+  if (deserializeJson(json, this->json_settings_string)) return false;
+  JsonArray items = json["Settings"].as<JsonArray>();
+  if (items.isNull()) return false;
+  JsonObject setting;
+  for (JsonObject item : items) {
+    if (item["name"] == key) {
+      setting = item;
+      break;
     }
   }
-
-  if (!found) {
-    Logger::log(WARN_MSG, "Did not find setting named " + (String)key + ". Creating...");
-    if (this->appendDefaultSetting(SPIFFS, json["Settings"].size(), "bool", key))
-      return true;
+  if (setting.isNull()) {
+    setting = items.createNestedObject();
+    setting["name"] = key;
   }
-  return false;
+  // Older firmware could create a Boolean when writing a missing string key.
+  setting["type"] = "String";
+  setting["value"] = value;
+  setting["range"]["min"] = "";
+  setting["range"]["max"] = "";
+  if (json.overflowed()) return false;
+  String candidate;
+  const size_t bytes = measureJson(json);
+  if (!bytes || serializeJson(json, candidate) != bytes) return false;
+  if (candidate == json_settings_string) return true;
+  File out = SPIFFS.open(WIFI_CONFIG, FILE_WRITE);
+  if (!out || out.print(candidate) != bytes) return false;
+  out.flush();
+  if (out.getWriteError() || out.size() != bytes) return false;
+  json_settings_string = candidate;
+  return true;
 }
 
 bool Settings::toggleSetting(String key) {
@@ -587,6 +576,14 @@ bool Settings::writeFactoryDefaults(fs::FS& fs) {
   {
     DynamicJsonDocument jsonBuffer(SETTINGS_JSON_SIZE);
 
+    auto stringDefault = [&](int index, const char* value) {
+      JsonObject entry = jsonBuffer["Settings"][index].as<JsonObject>();
+      entry["type"] = "String";
+      entry["value"] = value;
+      entry["range"]["min"] = "";
+      entry["range"]["max"] = "";
+    };
+
     jsonBuffer["Settings"][0]["name"] = "SavePCAP";
     jsonBuffer["Settings"][0]["type"] = "bool";
     jsonBuffer["Settings"][0]["value"] = true;
@@ -594,10 +591,7 @@ bool Settings::writeFactoryDefaults(fs::FS& fs) {
     jsonBuffer["Settings"][0]["range"]["max"] = true;
 
     jsonBuffer["Settings"][1]["name"] = "UpdateFile";
-    jsonBuffer["Settings"][1]["type"] = "String";
-    jsonBuffer["Settings"][1]["value"] = "";
-    jsonBuffer["Settings"][1]["range"]["min"] = "";
-    jsonBuffer["Settings"][1]["range"]["max"] = "";
+    stringDefault(1, "");
 
     jsonBuffer["Settings"][2]["name"] = "e";
     jsonBuffer["Settings"][2]["type"] = "bool";
@@ -617,40 +611,25 @@ bool Settings::writeFactoryDefaults(fs::FS& fs) {
 
     // [9] WDG Wars API key
     jsonBuffer["Settings"][9]["name"] = WDG_KEY_NAME;
-    jsonBuffer["Settings"][9]["type"] = "String";
-    jsonBuffer["Settings"][9]["value"] = "";
-    jsonBuffer["Settings"][9]["range"]["min"] = "";
-    jsonBuffer["Settings"][9]["range"]["max"] = "";
+    stringDefault(9, "");
 
     // [10] Dock trigger SSID
     jsonBuffer["Settings"][10]["name"] = TRIGGER_SSID_NAME;
-    jsonBuffer["Settings"][10]["type"] = "String";
-    jsonBuffer["Settings"][10]["value"] = "";
-    jsonBuffer["Settings"][10]["range"]["min"] = "";
-    jsonBuffer["Settings"][10]["range"]["max"] = "";
+    stringDefault(10, "");
 
     // [11] Dock trigger SSID password
     jsonBuffer["Settings"][11]["name"] = TRIGGER_PASS_NAME;
-    jsonBuffer["Settings"][11]["type"] = "String";
-    jsonBuffer["Settings"][11]["value"] = "";
-    jsonBuffer["Settings"][11]["range"]["min"] = "";
-    jsonBuffer["Settings"][11]["range"]["max"] = "";
+    stringDefault(11, "");
 
     // [12] Admin password for Basic Auth (empty = no auth)
     jsonBuffer["Settings"][12]["name"] = ADMIN_PASS_NAME;
-    jsonBuffer["Settings"][12]["type"] = "String";
-    jsonBuffer["Settings"][12]["value"] = "";
-    jsonBuffer["Settings"][12]["range"]["min"] = "";
-    jsonBuffer["Settings"][12]["range"]["max"] = "";
+    stringDefault(12, "");
 
     // [13-22] SSID exclusion list (sx_0 through sx_9)
     for (int i = 0; i < MAX_SSID_EXCLUSIONS; i++) {
       String key = "sx_" + String(i);
       jsonBuffer["Settings"][13 + i]["name"] = key;
-      jsonBuffer["Settings"][13 + i]["type"] = "String";
-      jsonBuffer["Settings"][13 + i]["value"] = "";
-      jsonBuffer["Settings"][13 + i]["range"]["min"] = "";
-      jsonBuffer["Settings"][13 + i]["range"]["max"] = "";
+      stringDefault(13 + i, "");
     }
 
     // [23-27] Geofences (geo_0 through geo_4)
@@ -658,10 +637,7 @@ bool Settings::writeFactoryDefaults(fs::FS& fs) {
     for (int i = 0; i < MAX_GEOFENCES; i++) {
       String key = "geo_" + String(i);
       jsonBuffer["Settings"][23 + i]["name"] = key;
-      jsonBuffer["Settings"][23 + i]["type"] = "String";
-      jsonBuffer["Settings"][23 + i]["value"] = "{\"lat\":0.000000,\"lon\":0.000000,\"rad\":0,\"label\":\"\"}";
-      jsonBuffer["Settings"][23 + i]["range"]["min"] = "";
-      jsonBuffer["Settings"][23 + i]["range"]["max"] = "";
+      stringDefault(23 + i, "{\"lat\":0.000000,\"lon\":0.000000,\"rad\":0,\"label\":\"\"}");
     }
 
     // [28] SD debug log enabled (default: false)
@@ -673,22 +649,13 @@ bool Settings::writeFactoryDefaults(fs::FS& fs) {
 
     // [29-31] Admin AP identity and optional Node-to-Core binding
     jsonBuffer["Settings"][29]["name"] = ADMIN_AP_SSID_NAME;
-    jsonBuffer["Settings"][29]["type"] = "String";
-    jsonBuffer["Settings"][29]["value"] = "c5wardriver";
-    jsonBuffer["Settings"][29]["range"]["min"] = "";
-    jsonBuffer["Settings"][29]["range"]["max"] = "";
+    stringDefault(29, "c5wardriver");
 
     jsonBuffer["Settings"][30]["name"] = ADMIN_AP_PASS_NAME;
-    jsonBuffer["Settings"][30]["type"] = "String";
-    jsonBuffer["Settings"][30]["value"] = "c5wardriver";
-    jsonBuffer["Settings"][30]["range"]["min"] = "";
-    jsonBuffer["Settings"][30]["range"]["max"] = "";
+    stringDefault(30, "c5wardriver");
 
     jsonBuffer["Settings"][31]["name"] = CORE_MAC_NAME;
-    jsonBuffer["Settings"][31]["type"] = "String";
-    jsonBuffer["Settings"][31]["value"] = "";
-    jsonBuffer["Settings"][31]["range"]["min"] = "";
-    jsonBuffer["Settings"][31]["range"]["max"] = "";
+    stringDefault(31, "");
 
     if (jsonBuffer.overflowed()) return false;
     File file = fs.open(temporary, FILE_WRITE);
